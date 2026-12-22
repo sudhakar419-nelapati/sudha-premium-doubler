@@ -1,8 +1,10 @@
 """Premium Doubler: finds F&O stock options trading >= +100% over yesterday's
 last 5-minute candle, and paper-logs what happened next.
 Market data only. This file contains no order endpoints."""
+import base64
 import csv
 import io
+import json
 import os
 import threading
 import time as _time
@@ -281,9 +283,32 @@ def num(x):
         return 0.0
 
 
+def usable_refs(quotes):
+    """Which quote fields still hold the PREVIOUS day's close? After hours Dhan
+    can roll them to today's close; most options then show no change at all."""
+    found = {"close": [], "net": []}
+    for x in quotes.values():
+        ltp, close = num(x.get("last_price")), num((x.get("ohlc") or {}).get("close"))
+        if ltp <= 0 or num(x.get("volume")) <= 0:
+            continue
+        found["close"].append(abs(close / ltp - 1) if close > 0 else 0)
+        found["net"].append(abs(num(x.get("net_change")) / ltp))
+    return {k for k, v in found.items() if v and pd.Series(v).median() > 0.01}
+
+
+def saved_options(session):
+    """Contracts already in paper_trades.csv for this session."""
+    log = read_log()
+    log = log[(log.rule == RULE_VERSION) & (log.date.astype(str) == str(session))]
+    return pd.DataFrame({"sid": log.security_id.astype(str), "symbol": log.symbol,
+                         "expiry": pd.to_datetime(log.expiry).dt.date,
+                         "strike": log.strike.astype(float), "side": log.side,
+                         "lot": pd.to_numeric(log.lot)}).dropna()
+
+
 class Scanner:
-    def __init__(self, dhan, master_loader=load_master, clock=now_ist):
-        self.dhan, self.load, self.clock = dhan, master_loader, clock
+    def __init__(self, dhan, master_loader=load_master, clock=now_ist, saved=saved_options):
+        self.dhan, self.load, self.clock, self.saved = dhan, master_loader, clock, saved
         self.lock = threading.Lock()
         self.master = self.master_day = None
         self.cache, self.result, self.scanned = {}, None, None
@@ -329,6 +354,13 @@ class Scanner:
         if not oq:
             raise DhanError("Dhan returned no option quotes.")
         late = now.date() > session or now.time() >= time(15, 25)
+        good = usable_refs(oq) if late else {"close", "net"}
+        saved = self.saved(session) if late else None
+        if not good and not len(saved):
+            raise DhanError(
+                f"The market is closed and Dhan no longer gives the close before {session}, so "
+                "doubled options cannot be found now, and none were saved. "
+                "Live scanning starts at 9:15 on the next trading day.")
         cands, near = [], []
         for o in opts.itertuples():
             x = oq.get(str(o.sid))
@@ -336,11 +368,9 @@ class Scanner:
                 continue
             h = x.get("ohlc") or {}
             ltp, high = num(x.get("last_price")), num(h.get("high"))
-            refs = [num(h.get("close"))]
-            if x.get("net_change") is not None:
+            refs = [num(h.get("close"))] if "close" in good else []
+            if "net" in good and x.get("net_change") is not None:
                 refs.append(round(ltp - num(x["net_change"]), 2))
-            if late:  # Dhan's "close" may already be today's; widen the net
-                refs.append(num(h.get("low")))
             refs = [v for v in refs if v > 0]
             if not refs or high <= 0:
                 continue
@@ -357,12 +387,23 @@ class Scanner:
                                  lots=round(num(x["volume"]) / o.lot)))
         cands.sort(key=lambda c: -c[0])
         dropped = max(0, len(cands) - MAX_CANDIDATES)
+        cands = cands[:MAX_CANDIDATES]
+        if saved is not None:  # always recheck what was logged during the day
+            have = {str(o.sid) for _, o, _ in cands}
+            cands += [(0, o, oq.get(o.sid) or {}) for o in saved.itertuples() if o.sid not in have]
         rows, failed = [], 0
         final = now.date() > session or now.time() >= SESSION_DONE
         bucket = "final" if final else (now.hour, now.minute // 5)
-        for _, o, x in cands[:MAX_CANDIDATES]:
+        for _, o, x in cands:
             key = self.cache.get(o.sid)
-            if key is None or key[0] != (session, bucket):
+            stale = key is None or key[0] != (session, bucket)
+            if not stale and evaluate(key[1], session, prev, o.lot, now) is None:
+                # Not doubled in the stored candles, but the live high has moved
+                # past them to +100%: fetch again now, not at the next candle.
+                old = key[1][key[1].t.dt.date == prev]
+                stale = len(old) > 0 and num((x.get("ohlc") or {}).get("high")) >= \
+                    old.close.iloc[-1] * (1 + THRESHOLD / 100)
+            if stale:
                 try:
                     df = self.dhan.candles(o.sid, "NSE_FNO", "OPTSTK", prev, session)
                 except DhanError as e:
@@ -409,11 +450,12 @@ class Scanner:
                 failed += 1
             elif final:  # finished day: no need to ask again
                 self.cache[key] = ((session, r["cross_time"]), m)
-        rows.sort(key=lambda r: -r["gain"])
+        rows.sort(key=lambda r: (r["cross_time"], r["gain"]), reverse=True)  # newest first
         near.sort(key=lambda r: -r["gain"])
         return dict(session=session, prev=prev, at=now, rows=rows, near=near,
                     scanned=len(opts), stocks=opts.symbol.nunique(),
-                    dropped=dropped, failed=failed, final=final)
+                    dropped=dropped, failed=failed, final=final,
+                    saved_only=not good)
 
 
 def save_log(rows, path=LOG_FILE):
@@ -444,7 +486,9 @@ def save_log(rows, path=LOG_FILE):
 
 
 def read_log(path=LOG_FILE):
-    return pd.read_csv(path) if os.path.exists(path) else pd.DataFrame(columns=LOG_COLS)
+    if not os.path.exists(path):
+        return pd.DataFrame(columns=LOG_COLS)
+    return pd.read_csv(path).reindex(columns=LOG_COLS)
 
 
 def trades(log):
@@ -475,6 +519,19 @@ def by_group(t, keys):
     out["P&L candle SL"] = out[keys[0]].map(done.groupby(keys[0]).pnl_candle.sum())
     out["P&L %"] = (out["P&L"] / out["Capital"] * 100).round(1)
     return out
+
+
+def token_info(token):
+    """Client ID and expiry written inside a Dhan token; (None, None) if unreadable."""
+    try:
+        part = token.split(".")[1]
+        d = json.loads(base64.urlsafe_b64decode(part + "=" * (-len(part) % 4)))
+        cid = d.get("dhanClientId")
+        exp = d.get("exp")
+        exp = datetime.fromtimestamp(exp, IST).replace(tzinfo=None) if exp else None
+        return (str(cid) if cid else None), exp
+    except (IndexError, ValueError, TypeError, AttributeError, OverflowError, OSError):
+        return None, None
 
 
 def credentials(secrets=None):

@@ -23,6 +23,9 @@ if __name__ == "__main__":
           f"overall Rs {all_['pnl']:,.0f} ({all_['trades']} trades, {all_['win']:.0f}% wins)")
     cs = en.totals(t, "pnl_candle")
     print(f"Overall with candle-low stop Rs {cs['pnl']:,.0f} ({cs['win']:.0f}% wins)")
+    if res["saved_only"]:
+        print("Note: Dhan's previous-close data was gone, so only options already in "
+              "paper_trades.csv were rechecked. Run this between 3:45 pm and midnight.")
     if not res["final"]:
         print("Session still open: run again after 3:45 pm for final results and the daily log.")
     else:

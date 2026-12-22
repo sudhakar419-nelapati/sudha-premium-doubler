@@ -18,6 +18,9 @@ Push to a private repo, set main file `app.py`, and add the same two names in Se
 Cloud storage is wiped on restart, so download `paper_trades.csv` from the Paper log
 tab and commit it, or run `python run_log.py` on the laptop each evening.
 
+You can also leave the token out of Secrets and paste it in the left sidebar. With
+`APP_PIN` set, the app remembers it until the app restarts.
+
 Optional: add `APP_PIN = "..."` in Secrets. The dashboard then asks for it before
 loading anything, so a public link does not expose it or use your Dhan quota.
 
@@ -44,6 +47,8 @@ loading anything, so a public link does not expose it or use your Dhan quota.
 - `after_` columns are results.
 
 ## Limits
+- Run `run_log.py` the same evening. Overnight, Dhan can drop the previous close, and only
+  options already in `paper_trades.csv` can then be rechecked.
 - Options that did not trade yesterday have no base and are left out.
 - On corporate-action days (split, bonus) strikes are adjusted, so gains can be false.
 - Dhan allows one quote request per second per account. Running this beside another

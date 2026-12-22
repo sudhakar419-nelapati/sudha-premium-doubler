@@ -12,7 +12,7 @@ st.caption("F&O stock options up 100% or more from yesterday's last 5-minute can
            f"+{en.TARGET_PCT:g}% on the entry price, stop loss {en.STOP_PCT:g}%, else exit at 3:10.")
 
 
-@st.cache_resource
+@st.cache_resource(max_entries=2)
 def scanner(cid, token):
     return en.Scanner(en.Dhan(cid, token))
 
@@ -34,14 +34,58 @@ if pin and not st.session_state.get("unlocked"):
         st.stop()
     st.session_state["unlocked"] = True
 
+
+@st.cache_resource
+def token_memory():
+    """Server memory only: never written to disk, cleared when the app reboots."""
+    return {}
+
+
+# With a PIN set, the token is remembered for your next visit. Without one, a
+# visitor could use it, so it then stays in this browser session only.
+saved = token_memory() if pin else st.session_state
+with st.sidebar.form("dhan_login", clear_on_submit=True):
+    typed_token = st.text_input("Dhan access token", type="password")
+    typed_id = st.text_input("Dhan client ID (only if asked)")
+    if st.form_submit_button("Connect"):
+        if typed_token.strip():
+            saved["dhan_token"] = "".join(typed_token.split())
+        if typed_id.strip():
+            saved["dhan_id"] = typed_id.strip()
+
+
+def login():
+    """Pasted token first, then Streamlit secrets or config/.env."""
+    given = secrets()
+    token = saved.get("dhan_token")
+    if token:
+        given["DHAN_ACCESS_TOKEN"] = token
+        cid = en.token_info(token)[0] or saved.get("dhan_id")
+        if cid:
+            given["DHAN_CLIENT_ID"] = cid
+    try:
+        cid, token = en.credentials(given)
+    except en.DhanError:
+        if token:
+            raise en.DhanError("Could not read the client ID from this token. "
+                               "Enter it in the left sidebar too.")
+        raise en.DhanError("Paste your Dhan access token in the left sidebar and press "
+                           "Connect. On a phone, tap >> at the top left.")
+    expiry = en.token_info(token)[1]
+    if expiry and expiry <= en.now_ist():
+        raise en.DhanError(f"This Dhan token expired on {expiry:%d %b, %H:%M}. "
+                           "Paste a new one in the left sidebar.")
+    return cid, token, expiry
+
+
 tradable_only = st.sidebar.checkbox("Tradable only", False)
 all_strikes = st.sidebar.checkbox("Show every strike", False)
 st.sidebar.caption("These filters change the display only, never the paper log.")
 
-COLS = {"symbol": "Symbol", "tradable": "Tradable", "chart": "Option chart",
+COLS = {"symbol": "Symbol", "cross": "100% candle", "tradable": "Tradable", "chart": "Option chart",
         "lots_candle": "Lots/candle", "strike": "Strike", "base": "Yday last",
         "premium": "Premium", "gain": "Gain %", "max_gain": "Max gain %",
-        "cross": "Hit 100% at", "entry": "Entry", "stop": "Stop", "target": "Target",
+        "entry": "Entry", "stop": "Stop", "target": "Target",
         "exit": "Exit/now", "status": "Status", "ret": "Trade %", "pnl": "P&L Rs", "candle_stop": "Candle SL", "pnl_candle": "P&L candle SL",
         "spread": "Spread %", "why_not": "Why not"}
 LINK = {"Option chart": st.column_config.LinkColumn(display_text="Open chart")}
@@ -105,18 +149,27 @@ def pnl_view(session):
 def body():
     try:
         with st.spinner("Scanning options..."):
-            res = scanner(*en.credentials(secrets())).scan()
+            cid, token, expiry = login()
+            res = scanner(cid, token).scan()
         en.save_log(res["rows"])
     except en.DhanError as e:
         st.error(str(e))
         return
     st.markdown(f"**Session:** {res['session']} · **Compared with:** last candle of {res['prev']} "
                 f"· **Updated:** {res['at']:%H:%M:%S}")
+    if expiry:
+        st.caption(f"Dhan token valid until {expiry:%d %b, %H:%M}")
     st.markdown(f"**Scanned:** {res['scanned']} options in {res['stocks']} stocks")
+    if res["saved_only"]:
+        st.info("Market closed. Showing the options already saved for this session.")
     if res["dropped"] or res["failed"]:
-        st.warning(f"Incomplete list: {res['dropped']} low-turnover options skipped, "
+        st.warning(f"Incomplete list: {res['dropped']} less-traded options not checked, "
                    f"{res['failed']} failed to load.")
     ce, pe, pnl_tab, near, log_tab = st.tabs(["CE · 100%+", "PE · 100%+", "P&L", "Approaching", "Paper log"])
+    latest = [r for r in res["rows"] if r["primary"] == "Yes"][:3]
+    if latest:
+        st.success("Latest to reach 100%: " + ", ".join(
+            f"{r['symbol']} {r['strike']:g} {r['side']} ({r['cross_time']:%H:%M} candle)" for r in latest))
     with ce:
         table(res["rows"], "CE")
     with pe:
@@ -134,7 +187,10 @@ def body():
             st.info("Nothing here now. This tab is live only until 3:25 pm.")
     with log_tab:
         log = en.read_log()
-        st.dataframe(log.iloc[::-1], hide_index=True)
+        every = st.checkbox("Include strikes that were not traded", False)
+        view = log if every else log[(log.primary == "Yes") & (log.status != "TOO LATE")]
+        view = view.iloc[::-1].astype(object)
+        st.dataframe(view.where(view.notna(), "-").astype(str), hide_index=True)
         st.download_button("Download paper_trades.csv", log.to_csv(index=False), "paper_trades.csv")
 
 
