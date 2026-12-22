@@ -16,7 +16,7 @@ class F2(Fake):
 
 def run(tmp_path, fail=False):
     f = F2(False); f.fail = fail
-    s = en.Scanner(f, lambda: en.parse_master(MASTER), lambda: EOD); res = s.scan()
+    s = en.Scanner(f, lambda: en.parse_master(MASTER), lambda: EOD, NONE); res = s.scan()
     n, prob = dl.save_day(s, res, str(tmp_path))
     return n, prob, pd.read_csv(tmp_path/"2026-12-22_signals.csv")
 
@@ -37,7 +37,7 @@ def test_missing_stock_data_is_blank(tmp_path):
     assert n == 1 and prob and pd.isna(t.before_stock_price[0]) and t.pnl[0] > 0
 
 def test_no_signals(tmp_path):
-    s = en.Scanner(F2(False), lambda: en.parse_master(MASTER), lambda: EOD); res = s.scan(); res["rows"] = []
+    s = en.Scanner(F2(False), lambda: en.parse_master(MASTER), lambda: EOD, NONE); res = s.scan(); res["rows"] = []
     assert dl.save_day(s, res, str(tmp_path))[0] == 0 and len(pd.read_csv(tmp_path/"2026-12-22_signals.csv")) == 0
 
 def test_signal_in_first_candle():

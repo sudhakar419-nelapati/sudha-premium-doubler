@@ -64,6 +64,7 @@ def test_rejects():
     r = en.evaluate(frame(Y0(), bars(D,"14:35",[21,22])), D, Y, 50, EOD)
     assert r["status"]=="TOO LATE" and r["pnl"] is None and r["tradable"]=="No"
 
+NONE = lambda session: pd.DataFrame(columns=["sid","symbol","expiry","strike","side","lot"])
 MASTER = """EXCH_ID,SEGMENT,SECURITY_ID,INSTRUMENT,UNDERLYING_SYMBOL,SERIES,LOT_SIZE,SM_EXPIRY_DATE,STRIKE_PRICE,OPTION_TYPE
 NSE,E,1,EQUITY,APARINDS,EQ,1,,,
 NSE,D,101,OPTSTK,APARINDS,,50,2026-12-29,15000,PE
@@ -87,10 +88,10 @@ class Fake:
             return pd.DataFrame([(t0+timedelta(minutes=i),q,p[i+1],q,p[i+1],900) for i,q in enumerate(p[:-1])],columns=["t","open","high","low","close","volume"])
         d = [158,236,320] if sid=="102" else [100,120,158,236,320]
         return frame(bars(Y,"15:25",[89.75]), bars(D,"09:15",day_path(d)))
-@pytest.mark.parametrize("now,flipped",[(datetime(2026,12,22,15,26),False),(EOD,True),(datetime(2026,12,23,8,0),True)])
+@pytest.mark.parametrize("now,flipped",[(datetime(2026,12,22,15,26),False),(EOD,False),(datetime(2026,12,23,8,0),False)])
 def test_scan_and_log(tmp_path, now, flipped):
     f = Fake(flipped)
-    s = en.Scanner(f, lambda: en.parse_master(MASTER), lambda: now)
+    s = en.Scanner(f, lambda: en.parse_master(MASTER), lambda: now, NONE)
     res = s.scan()
     assert f.asked[1][1] == ["101","102"] and res["session"]==D and res["prev"]==Y
     assert len(res["rows"])==2
@@ -107,3 +108,52 @@ def test_timestamp_ist():
     ts = int(datetime(2026,12,22,9,15,tzinfo=en.IST).timestamp())
     df = en.to_frame(dict(timestamp=[ts],open=[1],high=[1],low=[1],close=[1],volume=[1]))
     assert df.t[0]==pd.Timestamp("2026-12-22 09:15")
+
+def test_token_info():
+    import base64, json
+    p=lambda d: base64.urlsafe_b64encode(json.dumps(d).encode()).decode().rstrip("=")
+    exp=int(datetime(2026,12,23,23,0,tzinfo=en.IST).timestamp())
+    assert en.token_info("h."+p({"dhanClientId":"123","exp":exp})+".s")==("123",datetime(2026,12,23,23,0))
+    for bad in ("", "abc", "a.b.c", "a.!!.c", "a."+p([1])+".c", "a."+p({})+".c"): assert en.token_info(bad)==(None,None)
+
+NIGHT = datetime(2026,12,23,0,4)
+def test_overnight_rollover(tmp_path, monkeypatch):
+    p = str(tmp_path/"l.csv"); monkeypatch.setattr(en.read_log, "__defaults__", (p,))
+    mk = lambda flip, now: en.Scanner(Fake(flip), lambda: en.parse_master(MASTER), lambda: now)
+    with pytest.raises(en.DhanError, match="none were saved"): mk(True, NIGHT).scan()
+    day = mk(False, EOD).scan(); en.save_log(day["rows"], p)
+    night = mk(True, NIGHT).scan()
+    assert night["saved_only"] and not day["saved_only"] and night["dropped"] == 0
+    key = lambda res: sorted((r["security_id"], r["primary"], r["status"], r["pnl"], r["gain"]) for r in res["rows"])
+    assert key(night) == key(day) and len(key(day)) == 2
+
+def test_after_hours_noise_does_not_crowd_out(monkeypatch):
+    """300 busy options with wide ranges but no doubling must not hide the real one."""
+    rows = "".join(f"NSE,D,{1000+i},OPTSTK,APARINDS,,50,2026-12-29,{14000+i},CE\n" for i in range(300))
+    class Noisy(Fake):
+        def quotes(s, seg, ids):
+            q = super().quotes(seg, ids)
+            for k in q:
+                if int(k) >= 1000: q[k] = {"last_price":50,"volume":10**8,"net_change":-50,"ohlc":{"high":100,"low":45,"close":100}}
+            return q
+    res = en.Scanner(Noisy(False), lambda: en.parse_master(MASTER+rows), lambda: EOD, NONE).scan()
+    assert res["dropped"] == 0 and {r["security_id"] for r in res["rows"]} == {"101","102"}
+
+def test_new_doubler_appears_within_same_candle():
+    class Live(Fake):
+        high, calls = 160, 0
+        def quotes(s, seg, ids):
+            q = super().quotes(seg, ids)
+            for k in q: q[k]["ohlc"]["high"] = s.high
+            return q
+        def candles(s, sid, seg, ins, a, b, interval="5"):
+            if interval == "1":
+                return frame(bars(D,"10:01",[170,185]))
+            if ins == "OPTSTK": s.calls += 1
+            return frame(bars(Y,"15:25",[89.75]), bars(D,"09:55",[120, s.high]))
+    f = Live(False); clock = [datetime(2026,12,22,10,1)]
+    s = en.Scanner(f, lambda: en.parse_master(MASTER), lambda: clock[0], NONE)
+    assert s.scan()["rows"] == [] and f.calls == 2
+    clock[0] = datetime(2026,12,22,10,2,50); assert s.scan()["rows"] == [] and f.calls == 2   # nothing new: no extra calls
+    f.high = 185; clock[0] = datetime(2026,12,22,10,4,40)
+    rows = s.scan()["rows"]; assert len(rows) == 2 and f"{rows[0]['cross_time']:%H:%M}" == "10:00"
