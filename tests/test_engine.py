@@ -88,7 +88,7 @@ class Fake:
             return pd.DataFrame([(t0+timedelta(minutes=i),q,p[i+1],q,p[i+1],900) for i,q in enumerate(p[:-1])],columns=["t","open","high","low","close","volume"])
         d = [158,236,320] if sid=="102" else [100,120,158,236,320]
         return frame(bars(Y,"15:25",[89.75]), bars(D,"09:15",day_path(d)))
-@pytest.mark.parametrize("now,flipped",[(datetime(2026,12,22,15,26),False),(EOD,False),(datetime(2026,12,23,8,0),False)])
+@pytest.mark.parametrize("now,flipped",[(datetime(2026,12,22,15,26),False),(EOD,False)])
 def test_scan_and_log(tmp_path, now, flipped):
     f = Fake(flipped)
     s = en.Scanner(f, lambda: en.parse_master(MASTER), lambda: now, NONE)
@@ -157,3 +157,22 @@ def test_new_doubler_appears_within_same_candle():
     clock[0] = datetime(2026,12,22,10,2,50); assert s.scan()["rows"] == [] and f.calls == 2   # nothing new: no extra calls
     f.high = 185; clock[0] = datetime(2026,12,22,10,4,40)
     rows = s.scan()["rows"]; assert len(rows) == 2 and f"{rows[0]['cross_time']:%H:%M}" == "10:00"
+
+def test_rolled_official_close_is_not_trusted():
+    """After rollover the close is an average, a few % away from the last price."""
+    q = {str(i): {"last_price":100,"volume":9,"net_change":3,"ohlc":{"close":97}} for i in range(9)}
+    assert en.usable_refs(q) == set()
+    q = {str(i): {"last_price":100,"volume":9,"net_change":-25,"ohlc":{"close":125}} for i in range(9)}
+    assert en.usable_refs(q) == {"close","net"}
+
+def test_overnight_never_uses_quotes():
+    with pytest.raises(en.DhanError, match="none were saved"):
+        en.Scanner(Fake(False), lambda: en.parse_master(MASTER), lambda: NIGHT, NONE).scan()
+
+def test_saved_session(tmp_path):
+    p = str(tmp_path/"l.csv"); assert en.saved_session(p) is None
+    day = en.Scanner(Fake(False), lambda: en.parse_master(MASTER), lambda: EOD, NONE).scan(); en.save_log(day["rows"], p)
+    r = en.saved_session(p); assert r["session"] == "2026-12-22" and len(r["rows"]) == 2
+    t = [x for x in r["rows"] if x["primary"]=="Yes"][0]
+    assert t["pnl"] == 4308 and f"{t['cross_time']:%H:%M}" == "09:20" and "261229P14900" in t["chart"]
+    assert en.market_not_open(NIGHT) and not en.market_not_open(datetime(2026,12,23,9,15)) and en.market_not_open(datetime(2026,12,26,11,0))
