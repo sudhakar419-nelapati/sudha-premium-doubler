@@ -1,0 +1,32 @@
+"""Records the latest session without opening the dashboard.
+Run any time after 3:45 pm and before the next market open."""
+import daily_log
+import engine as en
+
+if __name__ == "__main__":
+    try:
+        sc = en.Scanner(en.Dhan(*en.credentials()))
+        res = sc.scan()
+    except en.DhanError as e:
+        raise SystemExit(f"FAILED, nothing logged: {e}")
+    en.save_log(res["rows"])
+    print(f"{res['session']}: scanned {res['scanned']} options, {len(res['rows'])} doubled, "
+          f"skipped {res['dropped']}, failed {res['failed']}.")
+    for r in res["rows"]:
+        if r["primary"] == "Yes":
+            print(f"  {r['symbol']} {r['strike']:g} {r['side']}  base {r['base']}  "
+                  f"hit {r['cross_time']:%H:%M}  max +{r['max_gain']}%  "
+                  f"{r['status']}  P&L Rs {r['pnl']}  candle SL {r['candle_status']} Rs {r['pnl_candle']}  tradable {r['tradable']}")
+    t = en.trades(en.read_log())
+    today, all_ = en.totals(t[t.date == str(res["session"])]), en.totals(t)
+    print(f"Closed P&L today Rs {today['pnl']:,.0f} ({today['trades']} trades) | "
+          f"overall Rs {all_['pnl']:,.0f} ({all_['trades']} trades, {all_['win']:.0f}% wins)")
+    cs = en.totals(t, "pnl_candle")
+    print(f"Overall with candle-low stop Rs {cs['pnl']:,.0f} ({cs['win']:.0f}% wins)")
+    if not res["final"]:
+        print("Session still open: run again after 3:45 pm for final results and the daily log.")
+    else:
+        n, problems = daily_log.save_day(sc, res)
+        print(f"Daily log saved: logs/{res['session']}_signals.csv ({n} signals)")
+        for p in problems:
+            print(f"  Missing data, left blank: {p}")
