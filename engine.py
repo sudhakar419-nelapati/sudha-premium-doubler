@@ -285,7 +285,8 @@ def num(x):
 
 def usable_refs(quotes):
     """Which quote fields still hold the PREVIOUS day's close? After hours Dhan
-    can roll them to today's close; most options then show no change at all."""
+    can roll them to today's close. The official close is an average, so it still
+    differs a little from the last price: only a day-sized gap counts."""
     found = {"close": [], "net": []}
     for x in quotes.values():
         ltp, close = num(x.get("last_price")), num((x.get("ohlc") or {}).get("close"))
@@ -293,7 +294,7 @@ def usable_refs(quotes):
             continue
         found["close"].append(abs(close / ltp - 1) if close > 0 else 0)
         found["net"].append(abs(num(x.get("net_change")) / ltp))
-    return {k for k, v in found.items() if v and pd.Series(v).median() > 0.01}
+    return {k for k, v in found.items() if v and pd.Series(v).median() > 0.05}
 
 
 def saved_options(session):
@@ -354,7 +355,10 @@ class Scanner:
         if not oq:
             raise DhanError("Dhan returned no option quotes.")
         late = now.date() > session or now.time() >= time(15, 25)
-        good = usable_refs(oq) if late else {"close", "net"}
+        if now.date() > session:
+            good = set()  # overnight: Dhan's previous close is not reliable
+        else:
+            good = usable_refs(oq) if late else {"close", "net"}
         saved = self.saved(session) if late else None
         if not good and not len(saved):
             raise DhanError(
@@ -483,6 +487,28 @@ def save_log(rows, path=LOG_FILE):
         w.writeheader()
         w.writerows(sorted(old.values(), key=lambda r: (r["date"], str(r["cross_time"]), r["symbol"])))
     os.replace(tmp, path)
+
+
+def market_not_open(now):
+    return now.time() < SESSION_START or now.weekday() >= 5
+
+
+def saved_session(path=None):
+    """The last logged session, rebuilt from paper_trades.csv with no Dhan calls."""
+    log = read_log(path) if path else read_log()
+    log = log[log.rule == RULE_VERSION]
+    if log.empty:
+        return None
+    day = log[log.date.astype(str) == log.date.astype(str).max()]
+    rows = []
+    for r in day.astype(object).where(day.notna(), None).to_dict("records"):
+        expiry = pd.Timestamp(r["expiry"])
+        r.update(cross_time=pd.Timestamp(f"{r['date']} {r['cross_time']}"),
+                 why_not=r["why_not"] or "", strike=float(r["strike"]),
+                 chart=tv_link(r["symbol"], expiry, r["side"], float(r["strike"])))
+        rows.append(r)
+    rows.sort(key=lambda r: r["cross_time"], reverse=True)
+    return dict(session=str(day.date.iloc[0]), rows=rows, near=[])
 
 
 def read_log(path=LOG_FILE):

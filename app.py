@@ -102,12 +102,14 @@ def table(rows, side):
     if not rows:
         st.info(f"No {side} option has doubled in this session so far.")
         return
-    df = pd.DataFrame(rows)
+    df = pd.DataFrame(rows).reindex(columns=[c for c in COLS if c != "cross"] + ["cross_time"])
     df["cross"] = [f"{t:%H:%M}" for t in df.cross_time]
     df = df[list(COLS)].rename(columns=COLS)
     nums = ["Lots/candle", "Strike", "Yday last", "Premium", "Gain %", "Max gain %",
             "Entry", "Stop", "Target", "Exit/now", "Trade %", "P&L Rs", "Candle SL", "P&L candle SL", "Spread %"]
     df[nums] = df[nums].apply(pd.to_numeric, errors="coerce")
+    blank = [c for c in nums if df[c].isna().all()]  # e.g. live prices in a saved session
+    df, nums = df.drop(columns=blank), [c for c in nums if c not in blank]
     st.dataframe(df.style.map(colour, subset=["Tradable"]).format(precision=1, na_rep="-", subset=nums),
                  hide_index=True, column_config=LINK)
 
@@ -147,6 +149,18 @@ def pnl_view(session):
 
 @st.fragment(run_every="120s")
 def body():
+    if en.market_not_open(en.now_ist()):
+        res = en.saved_session()
+        if res is None:
+            st.warning("The market is closed and this app has no saved trades yet. Add "
+                       "paper_trades.csv from your laptop to the GitHub repo to see the last "
+                       "session. Live scanning starts at 9:15.")
+            return
+        st.markdown(f"**Saved session:** {res['session']}")
+        st.info("Market closed: showing saved results. Live scanning starts at 9:15 on the "
+                "next trading day.")
+        show(res)
+        return
     try:
         with st.spinner("Scanning options..."):
             cid, token, expiry = login()
@@ -165,11 +179,15 @@ def body():
     if res["dropped"] or res["failed"]:
         st.warning(f"Incomplete list: {res['dropped']} less-traded options not checked, "
                    f"{res['failed']} failed to load.")
-    ce, pe, pnl_tab, near, log_tab = st.tabs(["CE · 100%+", "PE · 100%+", "P&L", "Approaching", "Paper log"])
+    show(res)
+
+
+def show(res):
     latest = [r for r in res["rows"] if r["primary"] == "Yes"][:3]
     if latest:
         st.success("Latest to reach 100%: " + ", ".join(
             f"{r['symbol']} {r['strike']:g} {r['side']} ({r['cross_time']:%H:%M} candle)" for r in latest))
+    ce, pe, pnl_tab, near, log_tab = st.tabs(["CE · 100%+", "PE · 100%+", "P&L", "Approaching", "Paper log"])
     with ce:
         table(res["rows"], "CE")
     with pe:
