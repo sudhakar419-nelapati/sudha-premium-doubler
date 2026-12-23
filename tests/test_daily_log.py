@@ -11,7 +11,7 @@ class F2(Fake):
         if seg == "NSE_EQ":
             return frame(bars(date(2026,12,18),"09:15",[15400]*75,vol=100), bars(Y,"09:15",[15500]*75,vol=300), bars(D,"09:15",day_path([15190,14900,14000]),vol=400))
         df = super().candles(sid, seg, ins, a, b, interval)
-        if ins == "OPTSTK" and interval == "5": df["oi"] = [1000]+[1200]*(len(df)-1)
+        if ins == "OPTSTK" and interval == "5": df["oi"] = [1000]*23+[1200]*(len(df)-23)
         return df
 
 def run(tmp_path, fail=False):
@@ -41,8 +41,8 @@ def test_no_signals(tmp_path):
     assert dl.save_day(s, res, str(tmp_path))[0] == 0 and len(pd.read_csv(tmp_path/"2026-12-22_signals.csv")) == 0
 
 def test_signal_in_first_candle():
-    five = frame(bars(Y,"15:25",[10]), bars(D,"09:15",day_path([25,20])))
-    r = en.evaluate(five, D, Y, 50, EOD); one = frame(bars(D,"09:15",[25]*70)); en.paper_trade(r, one, D, EOD)
+    five = frame(bars(Y,"13:35",[10]*23), bars(D,"09:15",day_path([25,20])))
+    r = en.evaluate(five, D, Y, 50, EOD); one = frame(bars(D,"09:15",[25]*70)); en.paper_trade(r, one, five, D, EOD)
     r.update(expiry="2026-12-29", strike=100.0, side="CE", primary="Yes")
     st = frame(bars(Y,"15:25",[100]), bars(D,"09:15",day_path([104])))
     f = dl.features(r, five, one, st, st, dict(session=D, prev=Y, rows=[r]))

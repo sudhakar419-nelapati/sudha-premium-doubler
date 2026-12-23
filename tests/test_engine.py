@@ -17,46 +17,63 @@ def day_path(first): return first + [first[-1]]*(75-len(first))
 Y0 = lambda c=10: bars(Y,"15:25",[c])
 def ev(first, base=10, **k):
     return en.evaluate(frame(Y0(base), bars(D,"09:15",day_path(first),**k)), D, Y, 50, EOD)
-def tr(ohlc, now=EOD, base=10):
-    """ohlc: 1-minute candles from 09:15; the signal is in the 09:15 5m candle."""
-    t0=datetime(2026,12,22,9,15)
-    m=pd.DataFrame([(t0+timedelta(minutes=i),*c,500) for i,c in enumerate(ohlc)],columns=["t","open","high","low","close","volume"])
-    r=ev([12,25],base=base); r["cross_time"]=t0; en.paper_trade(r,m,D,now); return r
-UP=(18.5,20.5,18.5,20.4)          # touches 20, low 18.5 stays above the 18 stop
-
 def test_signal():
     r = ev([116,108,93,120,158,236,280,320], base=89.75)
     assert r["base"]==89.75 and f"{r['cross_time']:%H:%M}"=="09:40" and r["tradable"]=="Yes"
+HIST = bars(Y,"13:35",[90]*22)          # 22 earlier candles at 90, so EMA21 = 90
+def m1(prices, start="09:35"):
+    """1-minute candles from (open, close) pairs."""
+    t0 = datetime.strptime("2026-12-22 "+start, "%Y-%m-%d %H:%M")
+    return pd.DataFrame([(t0+timedelta(minutes=i),o,max(o,c),min(o,c),c,500) for i,(o,c) in enumerate(prices)],columns=["t","open","high","low","close","volume"])
+def to5(m, hist=HIST):
+    g = m.groupby(m.t.dt.floor("5min"))
+    return pd.concat([frame(hist), pd.DataFrame(dict(open=g.open.first(),high=g.high.max(),low=g.low.min(),close=g.close.last(),volume=g.volume.sum())).reset_index()])
+def tr(prices, now=EOD, base=100, hist=HIST):
+    """A signal in the 9:35 candle, traded on the given 1-minute prices."""
+    r = ev([120,250], base=base); r["cross_time"] = datetime(2026,12,22,9,35); m = m1(prices)
+    m = m[m.t + timedelta(minutes=1) <= now]
+    en.paper_trade(r, m, to5(m, hist), D, now); return r
+flat = lambda p, n: [(p,p)]*n
+UP = [(190,205)] + flat(205,4)          # bought at 200 in the first minute
+
 def test_target():
-    r=tr([UP,(20.4,25,20,25),(25,31,24,30)]); assert (r["status"],r["entry"],r["exit"],r["unclear"])==("TARGET",20,30,"No")
-    assert r["pnl"]==480 and f"{r['exit_time']:%H:%M}"=="09:17"
-def test_stop():
-    r=tr([UP,(20,21,17.5,19),(19,40,19,40)]); assert (r["status"],r["exit"],r["pnl"])==("STOP",18,-120)
-def test_stop_gaps_through():
-    r=tr([UP,(15,16,14,16)]); assert (r["status"],r["exit"])==("STOP",15)
-def test_both_in_one_minute_is_stop():
-    r=tr([UP,(20,31,17,30)]); assert (r["status"],r["unclear"])==("STOP","Yes")
+    r = tr(UP + [(205,310)] + flat(310,9))
+    assert (r["entry"], r["status"], r["exit"], r["target"], r["pnl"]) == (200,"TARGET",300,300,4800)
+    assert f"{r['exit_time']:%H:%M}" == "09:40"
+def test_no_ten_percent_stop():
+    r = tr(UP + flat(150,340)); assert r["status"] == "DAY EXIT" and r["exit"] == 150   # -25% but above EMA21
+def test_ema_stop_sells_at_next_open():
+    r = tr(UP + [(205,60)] + flat(60,4) + [(55,58)] + flat(58,330))
+    assert (r["status"], r["exit"], r["pnl"]) == ("STOP", 55, round(-145*50-200)) and f"{r['exit_time']:%H:%M}" == "09:45"
+    assert r["ema_gap"] == -55.0
+def test_dip_below_ema_inside_a_candle_is_ignored():
+    r = tr(UP + [(205,60),(60,205)] + flat(205,335)); assert r["status"] == "DAY EXIT"
+def test_ema_stop_trails_up():
+    up = [p for i in range(20) for p in flat(205+4*i,5)]            # climbs to 281, target is 300
+    r = tr(up + flat(190,340)); assert r["status"] == "STOP" and r["exit"] == 190 and r["stop"] > 190 > 90
+def test_stop_not_known_before_candle_closes():
+    r = tr(UP + [(205,60)] + flat(60,2), now=datetime(2026,12,22,9,43)); assert r["status"] == "OPEN" and r["exit"] == 60
 def test_opens_over_target():
-    r=tr([UP,(33,34,17,20)]); assert (r["status"],r["exit"])==("TARGET",33)
-def test_entry_minute_low_before_entry():
-    r=tr([(15,21,14.5,20.5),(20.5,30,20,30)]); assert (r["status"],r["unclear"])==("TARGET","Yes")
-    r=tr([(15,21,14.5,17)]); assert r["status"]=="STOP"
+    r = tr(UP + flat(330,10)); assert (r["status"], r["exit"]) == ("TARGET", 330)
 def test_gap_open_entry():
-    r=tr([(25,26,22,23)]); assert (r["entry"],r["status"],r["exit"])==(25,"STOP",22.5)
-def test_open_then_day_exit():
-    r=tr([UP,(20,21,20,21)],now=datetime(2026,12,22,9,18)); assert (r["status"],r["exit"])==("OPEN",21)
-    r=tr([UP]+[(21,21,21,21)]*359+[(21,40,5,40)]*5); assert r["status"]=="DAY EXIT" and r["exit"]==21 and f"{r['exit_time']:%H:%M}"=="15:14"
-def test_delayed():
-    r=tr([UP]+[(21,21,21,21)]*4+[(24,24,24,24),(24,25,20,20)]); assert r["status"]=="DAY EXIT" and r["pnl_delayed"]==round(-2.4*50-24)
-def test_candle_stop():
-    # candle low 18.5; dips to 17 in minute 3 (10% stop out), candle low becomes 17
-    r=tr([UP,(20,20,19,19),(19,19,17,19),(19,19,19,19),(19,19,19,19),(19,19,17.5,19),(19,31,19,31)])
-    assert (r["status"],r["candle_stop"],r["candle_status"],r["candle_exit"])==("STOP",17,"TARGET",30)
-    r=tr([UP]+[(20,20,19,19)]*4+[(19,19,18.4,19)])
-    assert (r["status"],r["candle_status"],r["candle_exit"])==("DAY EXIT","STOP",18.5)
-def test_candle_stop_target_first():
-    r=tr([UP,(21,31,21,31)]); assert r["candle_status"]=="TARGET" and r["pnl_candle"]==r["pnl"]
-def test_no_1m_cross(): assert tr([(12,13,12,13)])["status"]=="NO DATA"
+    r = tr(flat(230,340)); assert r["entry"] == 230 and r["target"] == 345
+def test_day_exit_time_and_after_1510_ignored():
+    r = tr(UP + flat(205,335) + [(205,900)]*5); assert r["status"] == "DAY EXIT" and f"{r['exit_time']:%H:%M}" == "15:14"
+def test_too_little_history_is_not_traded():
+    r = tr(UP + flat(205,20), hist=bars(Y,"15:00",[90]*5))
+    assert r["status"] == "NO EMA" and r["pnl"] is None and r["tradable"] == "No" and "EMA21" in r["why_not"]
+def test_ema_matches_textbook_formula():
+    c = [90.0]*22 + [210,220,150]; e = c[0]
+    for x in c[1:]: e += (x-e)*2/22
+    assert abs(pd.Series(c).ewm(span=21, adjust=False).mean().iloc[-1]-e) < 1e-9
+def test_delayed_buys_at_minute_five():
+    r = tr(UP + flat(240,335)); assert r["pnl_delayed"] == -round(240*50*.02)
+def test_candle_low_stop():
+    low = [(190,205),(205,180)] + flat(180,3)                       # signal candle low 180
+    r = tr(low + [(185,179)] + flat(179,334)); assert (r["candle_stop"], r["candle_status"], r["candle_exit"]) == (180,"STOP",180)
+    assert r["status"] == "DAY EXIT"                                # EMA21 is far lower, so still held
+    r = tr(low + [(175,175)] + flat(175,334)); assert r["candle_exit"] == 175   # gapped through
+def test_no_1m_cross(): assert tr(flat(120,20))["status"] == "NO DATA"
 def test_rejects():
     assert ev([12,30],base=1) is None and ev([12,30],base=20) is None
     assert en.evaluate(frame(bars(D,"09:15",[12,30])), D, Y, 50, EOD) is None
@@ -71,6 +88,8 @@ NSE,D,101,OPTSTK,APARINDS,,50,2026-12-29,15000,PE
 NSE,D,102,OPTSTK,APARINDS,,50,2026-12-29,14900,PE
 NSE,D,103,OPTSTK,APARINDS,,50,2027-01-25,15000,PE
 NSE,D,104,OPTSTK,APARINDS,,50,2026-12-29,25000,PE
+NSE,D,201,FUTSTK,APARINDS,,50,2026-12-29,,
+NSE,D,202,FUTSTK,APARINDS,,50,2027-01-25,,
 BSE,D,105,OPTSTK,APARINDS,,50,2026-12-29,15000,PE
 """
 class Fake:
@@ -86,8 +105,13 @@ class Fake:
             assert sid=="102"      # only the traded contract is fetched
             t0=datetime(2026,12,22,9,20); p=[170,182,190,230,280]+[300]*300
             return pd.DataFrame([(t0+timedelta(minutes=i),q,p[i+1],q,p[i+1],900) for i,q in enumerate(p[:-1])],columns=["t","open","high","low","close","volume"])
+        if ins=="FUTSTK":
+            f = frame(bars(Y,"15:25",[15500]), bars(D,"09:15",day_path([15200,14900,14000])))
+            # near month sheds 200, next month gains 500: total OI is UP
+            f["oi"] = [1000]+[800]*(len(f)-1) if sid=="201" else [100]+[600]*(len(f)-1)
+            return f
         d = [158,236,320] if sid=="102" else [100,120,158,236,320]
-        return frame(bars(Y,"15:25",[89.75]), bars(D,"09:15",day_path(d)))
+        return frame(bars(Y,"13:35",[89.75]*23), bars(D,"09:15",day_path(d)))
 @pytest.mark.parametrize("now,flipped",[(datetime(2026,12,22,15,26),False),(EOD,False)])
 def test_scan_and_log(tmp_path, now, flipped):
     f = Fake(flipped)
@@ -149,6 +173,7 @@ def test_new_doubler_appears_within_same_candle():
         def candles(s, sid, seg, ins, a, b, interval="5"):
             if interval == "1":
                 return frame(bars(D,"10:01",[170,185]))
+            if ins == "FUTSTK": return super().candles(sid, seg, ins, a, b)
             if ins == "OPTSTK": s.calls += 1
             return frame(bars(Y,"15:25",[89.75]), bars(D,"09:55",[120, s.high]))
     f = Live(False); clock = [datetime(2026,12,22,10,1)]
@@ -176,3 +201,121 @@ def test_saved_session(tmp_path):
     t = [x for x in r["rows"] if x["primary"]=="Yes"][0]
     assert t["pnl"] == 4308 and f"{t['cross_time']:%H:%M}" == "09:20" and "261229P14900" in t["chart"]
     assert en.market_not_open(NIGHT) and not en.market_not_open(datetime(2026,12,23,9,15)) and en.market_not_open(datetime(2026,12,26,11,0))
+
+# like APARINDS: spike to 210 then 158 at the 9:35 close; 9:40 candle closes 236; then runs
+APAR = [(125,150),(150,210),(210,170),(170,160),(160,158)] + [(170,163),(163,180),(180,200),(200,220),(220,236)] + [(236,240),(240,300),(300,360)] + [(360,360)]*340
+
+def test_apar_shape():
+    r = tr(APAR, base=97)                                            # EMA21 near 90: the 158 close does not stop it
+    assert (r["entry"], r["status"], r["exit"]) == (194, "TARGET", 291) and r["ema_gap"] == round((90/194-1)*100,1)
+    assert (r["candle_stop"], r["candle_status"]) == (125, "TARGET")
+    assert f"{r['close_time']:%H:%M}" == "09:40" and r["close_entry"] == 236 and (r["close_status"], r["close_exit"]) == ("TARGET", 354)
+def test_close_entry_waits_and_expires():
+    at = lambda h, m: datetime(2026,12,22,h,m)
+    def f(p, now, **k): m = m1(p, **k); return en.close_entry_trade(m, to5(m), 194, 50, D, now)["close_status"]
+    assert f(APAR[:9], at(9,44)) == "WAITING" and f(APAR[:10], at(9,45)) == "WAITING" and f(APAR[:12], at(9,47)) == "OPEN"
+    assert f([(150,195),(195,150)]+[(150,150)]*300, EOD) == "NO ENTRY" and f([(150,200)]*20, EOD, start="14:35") == "NO ENTRY"
+
+def test_buildup_names():
+    n = en.buildup_name
+    assert (n(1,5), n(1,-5), n(-1,5), n(-1,-5)) == ("Long build-up","Short covering","Short build-up","Long unwinding")
+    assert n(1,.2) == "Neutral" and n(None,5) is None
+def test_buildup_in_scan_counts_rollover():
+    res = en.Scanner(Fake(False), lambda: en.parse_master(MASTER), lambda: EOD, NONE).scan()
+    r = [x for x in res["rows"] if x["primary"]=="Yes"][0]
+    assert r["buildup"] == "Short build-up" and r["fut_oi_chg"] == round((1400/1100-1)*100, 2)  # not Long unwinding
+    assert r["buildup_before"] == "Short build-up" and r["fut_price_chg"] == round((14900/15500-1)*100, 2)  # 09:20 close, not 14000
+    assert [x["buildup"] for x in res["rows"] if x["primary"]=="No"] == [None]
+def test_buildup_first_candle_and_missing_oi():
+    f = Fake(False).candles("201","NSE_FNO","FUTSTK",Y,D); t = datetime(2026,12,22,9,15)
+    assert en.change_at([f], D, Y, t, False) == (None, None) and en.change_at([f], D, Y, t, True)[1] == -20.0
+    f["oi"] = float("nan"); assert en.change_at([f], D, Y, t, True) == (None, None)
+def test_buildup_failure_never_breaks_scan():
+    class Down(Fake):
+        def candles(s, sid, seg, ins, a, b, interval="5"):
+            if ins == "FUTSTK": raise en.DhanError("busy")
+            return super().candles(sid, seg, ins, a, b, interval)
+    r = [x for x in en.Scanner(Down(False), lambda: en.parse_master(MASTER), lambda: EOD, NONE).scan()["rows"] if x["primary"]=="Yes"][0]
+    assert r["buildup"] is None and r["pnl"] == 4308
+def test_buildup_backfill_and_grouping(tmp_path):
+    import backfill as bf
+    p = str(tmp_path/"l.csv"); en.save_log(en.Scanner(Fake(False), lambda: en.parse_master(MASTER), lambda: EOD, NONE).scan()["rows"], p)
+    full = pd.read_csv(p); full.drop(columns=list(en.NO_BUILDUP)).to_csv(p, index=False)
+    assert bf.backfill_buildup(Fake(False), en.parse_master(MASTER)[2], date(2026,12,23), p) == (1, [])
+    pd.testing.assert_frame_equal(pd.read_csv(p)[full.columns], full, check_dtype=False)
+    assert list(en.by_setup(en.trades(en.read_log(p))).Setup) == ["PE · Short build-up"]
+
+def test_oi_delta_x():
+    f = frame(bars(Y,"13:50",[10]*20), bars(D,"09:15",[10,10,10])); t = datetime(2026,12,22,9,20)
+    f["oi"] = [1000+10*i for i in range(21)] + [1230, 9999]        # +10 each candle, then +30
+    assert en.oi_delta_x([f], t) == 3.0                             # the later jump is not used
+    f["oi"] = [1000+10*i for i in range(21)] + [1160, 9999]; assert en.oi_delta_x([f], t) == -4.0
+    g = f.copy(); g["oi"] = [500+10*i for i in range(21)] + [740, 1]
+    assert en.oi_delta_x([f, g], t) == 0.0                          # rolled to next month: no net change
+    assert en.oi_delta_x([f.tail(5)], t) is None
+    g["oi"] = 500; assert en.oi_delta_x([g], t) is None
+    f["oi"] = float("nan"); assert en.oi_delta_x([f], t) is None and en.oi_delta_x([], t) is None
+
+def prof_data():
+    o = frame(bars(Y,"13:50",[10]*20), bars(D,"09:15",[10,20,30,24,24]))
+    o["volume"] = [500]*20 + [500,2500,5000,500,500]
+    o["oi"] = [5000+50*i for i in range(20)] + [6000,6500,6250,6350,6350]
+    f = frame(bars(Y,"13:50",[100]*20), bars(D,"09:15",[100,99,98,99,99])); f["oi"] = [1000+50*i for i in range(20)] + [2000,2500,3000,2900,2900]
+    return o, f
+def test_profile():
+    o, f = prof_data(); t = datetime(2026,12,22,9,20)
+    p = en.profile(o, [f], t, 50, EOD)
+    assert list(p.time) == ["09:20","09:25","09:30","09:35"] and list(p.volume) == [50,100,10,10]
+    assert p.volume_x[0] == 5.0 and list(p.oi_chg) == [10,-5,2,0] and p.oi_x[0] == 10.0
+    assert list(p.label) == ["Long build-up","Short covering","Short build-up","Neutral"]
+    assert list(p.fut_label) == ["Short build-up","Short build-up","Short covering","Neutral"]
+    assert p.oi_x[0] == en.oi_delta_x([o], t)                       # same meaning as the main table
+    q = en.profile(o, [f], t, 50, datetime(2026,12,22,9,33))         # unfinished 09:30 candle is hidden
+    assert list(q.time) == ["09:20","09:25"]; pd.testing.assert_frame_equal(q, p.head(2))
+    n = en.profile(o, [], t, 50, EOD); assert n.fut_label.isna().all() and list(n.volume) == list(p.volume)
+def test_profile_saved_and_read(tmp_path):
+    import daily_log as dl
+    o, f = prof_data()
+    class P:
+        down = False
+        def candles(s, sid, seg, ins, a, b, interval="5"):
+            if s.down: raise en.DhanError("busy")
+            return (o if ins == "OPTSTK" else f).copy()
+    futs = {"X": [(date(2026,12,29),"9")]}; k = P()
+    sig = [dict(symbol="X", side="CE", strike=1.0, security_id="77", lot=50, date="2026-12-22", cross_time="09:20")]
+    assert dl.save_profiles(k, futs, sig, "2026-12-22", str(tmp_path)) == (1, [])
+    a = dl.read_profile("2026-12-22", 77, str(tmp_path)); assert list(a.oi_chg) == [10,-5,2,0]
+    k.down = True; n, bad = dl.save_profiles(k, futs, sig, "2026-12-22", str(tmp_path))
+    assert bad and len(dl.read_profile("2026-12-22", 77, str(tmp_path))) == 4   # a failed run keeps the old rows
+    assert dl.read_profile("2026-12-21", 77, str(tmp_path)) is None and dl.read_profile("2026-12-22", 1, str(tmp_path)) is None
+def test_detail_fetches_once_per_candle():
+    clock = [datetime(2026,12,22,10,1)]; n = [0]
+    class C(Fake):
+        def candles(s, *a, **k): n[0] += 1; return super().candles(*a, **k)
+    s = en.Scanner(C(False), lambda: en.parse_master(MASTER), lambda: clock[0], NONE)
+    r = dict(symbol="APARINDS", security_id="102", lot=50, date="2026-12-22", cross_time="09:20")
+    s.detail(r); s.detail(r); assert n[0] == 3
+    clock[0] = datetime(2026,12,22,10,5); s.detail(r); assert n[0] == 6
+
+def test_convert_old_days(tmp_path):
+    import backfill as bf
+    m = m1(APAR); r = tr(APAR, base=97)
+    r.update(rule="v3", date="2026-12-22", symbol="X", side="PE", strike=1.0, expiry="2026-12-29", security_id="7", primary="Yes", status="STOP", exit=174.6, pnl=-1164, buildup="Short build-up")
+    other = dict(r, security_id="8", primary="No", status="NOT TRADED", **{k: None for k in en.NO_TRADE})
+    p = str(tmp_path/"l.csv"); en.save_log([r, other], p); start = open(p).read()
+    old = pd.read_csv(p); old["pnl_ema"] = 5; old.to_csv(p, index=False)      # a file from the previous update
+    m.assign(security_id="7").to_csv(tmp_path/"2026-12-22_candles.csv", index=False)
+    class K:
+        down = True
+        def candles(s, *a, **k):
+            if s.down: raise en.DhanError("busy")
+            return to5(m)
+    k = K(); n, bad = bf.convert(k, date(2026,12,23), p, str(tmp_path)); assert n == 0 and "run this again" in bad[0]
+    k.down = False; assert bf.convert(k, date(2026,12,23), p, str(tmp_path)) == (1, [])
+    log = en.read_log(p); assert log.rule.value_counts().to_dict() == {"v3": 2, "v4": 2}
+    v3, v4 = [log[(log.rule == x) & (log.primary == "Yes")].iloc[0] for x in ("v3","v4")]
+    assert (v3.status, v3.pnl) == ("STOP", -1164) and (v4.status, v4.exit) == ("TARGET", 291) and v4.buildup == "Short build-up" and v4.cross_time == "09:35"
+    assert bf.convert(k, date(2026,12,23), p, str(tmp_path)) == (0, [])       # safe to run twice
+    assert en.totals(en.trades(log))["trades"] == 1 and en.saved_session(p)["session"] == "2026-12-22" and len(en.saved_session(p)["rows"]) == 2
+    t = en.compare(en.trades(log)); assert list(t.Rule)[0] == "EMA21 stop (main rule)" and len(t) == 4 and not t.Rule.str.contains("10%").any()
+    en.save_log([dict(r, rule="v4", cross_time=datetime(2026,12,22,9,35), exit_time=None, close_time=None)], p)   # later saves accept the file
