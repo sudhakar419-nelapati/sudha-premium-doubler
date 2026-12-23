@@ -58,7 +58,7 @@ def convert(dhan, today, path=None, folder=LOG_DIR):
                 now = f"{r['status']} Rs {r['pnl']:,.0f}" if r["pnl"] is not None else r["status"]
                 print(f"  {day_text} {r['symbol']} {r['side']}: before {was} | now {now}, best +{r['best']}% "
                       f"(risk at entry {r['ema_gap']}%)")
-                for k in ("cross_time", "exit_time", "close_time"):
+                for k in ("cross_time", "exit_time", "close_time", "sig_exit_time"):
                     r[k] = f"{r[k]:%H:%M}" if r[k] is not None else None
             rows.append(r)
         notes += bad
@@ -73,7 +73,7 @@ def backfill_verdict(dhan, today, path=None, folder=LOG_DIR):
     path = path or en.LOG_FILE
     log = en.read_log(path).astype(object)
     todo = log[(log.rule == en.RULE_VERSION) & (log.primary == "Yes") & log.entry.notna()
-               & log.verdict.isna() & (log.expiry.astype(str) >= str(today))
+               & log.sig_status.isna() & (log.expiry.astype(str) >= str(today))
                & (log.date.astype(str) < str(today))]
     done, notes = 0, []
     for i, r in todo.iterrows():
@@ -93,12 +93,15 @@ def backfill_verdict(dhan, today, path=None, folder=LOG_DIR):
             continue
         v = en.three_candle_verdict(m, five, pd.Timestamp(f"{r.date} {r.cross_time}"), float(r.entry),
                                     float(r.lot), day, datetime.combine(day, time(16)))
+        if v["sig_exit_time"] is not None:
+            v["sig_exit_time"] = f"{v['sig_exit_time']:%H:%M}"
         for k, x in v.items():
             log.at[i, k] = x
         done += 1
-        then = f"Rs {v['pnl_after3']:,.0f}" if v["pnl_after3"] is not None else "-"
-        print(f"  {r.symbol} {r.side} {r.cross_time}: {v['verdict']} ({v['checks']}) | main rule "
-              f"Rs {float(r.pnl):,.0f} | bought after 3rd candle at {v['after3_entry']}: {then}")
+        money = lambda x: f"Rs {x:,.0f}" if x is not None else "-"
+        print(f"  {r.symbol} {r.side} {r.cross_time}: {v['verdict']} ({v['checks']}) | bought at "
+              f"{v['after3_entry']}, stop {v['sig_stop']}: {v['sig_status']} {money(v['sig_pnl'])} | 15M "
+              f"{money(v['sig_15m'])}, 1H {money(v['sig_60m'])}")
     if done:
         save(log, path)
     return done, notes

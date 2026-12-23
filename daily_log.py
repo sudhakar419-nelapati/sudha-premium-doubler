@@ -27,7 +27,9 @@ TRADE = ["rule", "date", "symbol", "side", "strike", "expiry", "security_id", "t
          "close_entry", "close_status", "pnl_close", "unclear",
          "buildup_before", "buildup", "fut_price_chg", "fut_oi_chg", "opt_buildup", "opt_oi_chg",
          "fut_oi_x", "opt_oi_x", "ema_gap", "best", "verdict", "checks",
-         "after3_entry", "after3_status", "pnl_after3"]
+         "after3_entry", "after3_status", "pnl_after3",
+         "sig_stop", "sig_status", "sig_exit", "sig_exit_time", "sig_pnl",
+         "sig_15m", "sig_30m", "sig_45m", "sig_60m", "fut_at_signal"]
 BEFORE = ["days_to_expiry", "other_signals", "stock_price", "otm_pct", "option_gap_pct",
           "option_lots", "option_lots_per_candle", "option_vol_vs_yday", "option_turnover_rs",
           "oi", "oi_change_pct", "stock_gap_pct", "stock_move_pct", "stock_vol_ratio",
@@ -249,7 +251,7 @@ def save_day(scanner, res, folder=None):
         if one is None and r["status"] == "NO DATA":
             problems.append(f"{s} {r['side']}: no 1-minute data")
         rec = {k: r.get(k) for k in TRADE}
-        for k in ("cross_time", "exit_time", "close_time"):
+        for k in ("cross_time", "exit_time", "close_time", "sig_exit_time"):
             rec[k] = f"{rec[k]:%H:%M}" if rec[k] is not None else None
         rec.update(features(r, five, one, stocks[s], nifty, res))
         out.append(rec)

@@ -47,7 +47,9 @@ LOG_COLS = ["rule", "date", "symbol", "side", "strike", "expiry", "security_id",
             "buildup_before", "buildup", "fut_price_chg", "fut_oi_chg",
             "opt_buildup", "opt_oi_chg", "fut_oi_x", "opt_oi_x",
             "ema_gap", "best",
-            "verdict", "checks", "after3_entry", "after3_status", "pnl_after3"]
+            "verdict", "checks", "after3_entry", "after3_status", "pnl_after3",
+            "sig_stop", "sig_status", "sig_exit", "sig_exit_time", "sig_pnl",
+            "sig_15m", "sig_30m", "sig_45m", "sig_60m", "fut_at_signal"]
 
 
 def now_ist():
@@ -170,10 +172,11 @@ def fixed_stop_trade(m, start, entry, lot, session, now, stop, stop_from):
     held = m[(m.t >= start) & (m.t < end)]
     hit = held[(held.t >= stop_from) & (held.low <= stop)]
     if len(hit):
-        status, price = "STOP", min(stop, hit.open.iloc[0])
+        status, price, when = "STOP", min(stop, hit.open.iloc[0]), hit.t.iloc[0]
     else:
-        status, price = ("DAY EXIT" if now >= end else "OPEN"), held.close.iloc[-1]
-    return dict(status=status, exit=round(float(price), 2), pnl=rupees(price, entry, lot))
+        price = held.close.iloc[-1]
+        status, when = ("DAY EXIT", held.t.iloc[-1]) if now >= end else ("OPEN", None)
+    return dict(status=status, exit_time=when, exit=round(float(price), 2), pnl=rupees(price, entry, lot))
 
 
 def rupees(price, entry, lot):
@@ -219,7 +222,9 @@ NO_TRADE = dict(entry=None, stop=None, target=None, exit_time=None, exit=None, r
                 close_time=None, close_entry=None, close_status=None, close_exit=None,
                 pnl_close=None, ema_gap=None, best=None,
                 verdict=None, checks=None, after3_entry=None, after3_status=None,
-                pnl_after3=None)
+                pnl_after3=None, sig_stop=None, sig_status=None, sig_exit=None,
+                sig_exit_time=None, sig_pnl=None, sig_15m=None, sig_30m=None, sig_45m=None,
+                sig_60m=None)
 
 
 def close_entry_trade(m, five, level, lot, session, now):
@@ -246,6 +251,22 @@ def close_entry_trade(m, five, level, lot, session, now):
     return dict(out, close_status="NO ENTRY" if now >= last else "WAITING")
 
 
+def signal_trade(m, start, entry, stop, lot, session, now):
+    """The trade shown in the dashboard: bought right after the signal, stop at
+    the low of the signal (3rd) candle, else sold at the close of the 15:10
+    candle. The 15/30/45/60-minute figures are simply holding for that long,
+    stop or no stop, so the holding times can be compared."""
+    v = fixed_stop_trade(m, start, entry, lot, session, now, stop, start)
+    out = dict(sig_stop=round(stop, 2), sig_status=v["status"], sig_pnl=v["pnl"],
+               sig_exit=None if v["status"] == "OPEN" else v["exit"], sig_exit_time=v["exit_time"])
+    last = datetime.combine(session, DAY_EXIT) + timedelta(minutes=5)
+    for k in (15, 30, 45, 60):
+        end = start + timedelta(minutes=k)
+        if end <= now and end <= last:
+            out[f"sig_{k}m"] = rupees(m[(m.t >= start) & (m.t < end)].close.iloc[-1], entry, lot)
+    return out
+
+
 def three_candle_verdict(m, five, t, entry, lot, session, now):
     """Label only. Read when the 3rd candle closes, the 100% candle being the 1st:
       Volume: candles 2 and 3 average more than candle 1
@@ -254,7 +275,8 @@ def three_candle_verdict(m, five, t, entry, lot, session, now):
     3 of 3 = STRONG BUY, 2 = WATCH, else AVOID. Also records buying at the next
     minute's open, whatever the label, so the labels can be compared fairly."""
     step = timedelta(minutes=5)
-    out = dict(verdict="WAIT", checks=None, after3_entry=None, after3_status=None, pnl_after3=None)
+    out = dict({k: None for k in NO_TRADE if k.startswith("sig_")}, verdict="WAIT", checks=None,
+               after3_entry=None, after3_status=None, pnl_after3=None)
     ready = t + 3 * step
     if now < ready:
         return out
@@ -280,6 +302,7 @@ def three_candle_verdict(m, five, t, entry, lot, session, now):
         if v:
             out.update(after3_entry=round(float(n.open), 2), after3_status=v["status"],
                        pnl_after3=v["pnl"])
+            out.update(signal_trade(m, n.t, float(n.open), float(f.low.iloc[-1]), lot, session, now))
     return out
 
 
@@ -464,6 +487,9 @@ def buildup(dhan, futs, option, session, prev, t):
         p, o = change_at(frames, session, prev, t, True)
         out.update(fut_price_chg=p, fut_oi_chg=o, buildup=buildup_name(p, o),
                    fut_oi_x=oi_delta_x(frames, t))
+        near = frames[0][(frames[0].t <= t) & (frames[0].t.dt.date == session)]
+        if len(near):
+            out["fut_at_signal"] = float(near.close.iloc[-1])
     if "oi" not in option:
         return out
     p, o = change_at([option], session, prev, t, True)
@@ -472,7 +498,7 @@ def buildup(dhan, futs, option, session, prev, t):
 
 
 NO_BUILDUP = dict.fromkeys(["buildup_before", "buildup", "fut_price_chg", "fut_oi_chg",
-                            "opt_buildup", "opt_oi_chg", "fut_oi_x", "opt_oi_x"])
+                            "opt_buildup", "opt_oi_chg", "fut_oi_x", "opt_oi_x", "fut_at_signal"])
 
 
 def pick_primary(rows):
@@ -728,7 +754,7 @@ def save_log(rows, path=LOG_FILE):
         rec = {}
         for c in LOG_COLS:
             v = r.get(c)
-            if c in ("cross_time", "exit_time", "close_time") and v is not None:
+            if c in ("cross_time", "exit_time", "close_time", "sig_exit_time") and v is not None:
                 v = f"{v:%H:%M}"
             if c == "cross_lots":
                 v = round(v, 1)
@@ -773,13 +799,14 @@ def read_log(path=LOG_FILE):
 def trades(log):
     """The paper trades that count: one per stock and side per day, tradable."""
     t = log[(log.rule == RULE_VERSION) & (log.primary == "Yes") & (log.tradable == "Yes")].copy()
-    for c in ("pnl", "pnl_delayed", "pnl_candle", "pnl_close", "pnl_after3", "capital", "ret"):
+    for c in ("pnl", "pnl_delayed", "pnl_candle", "pnl_close", "pnl_after3", "sig_pnl",
+              "sig_15m", "sig_30m", "sig_45m", "sig_60m", "capital", "ret"):
         t[c] = pd.to_numeric(t[c], errors="coerce")
     return t
 
 
 STATUS = {"pnl_candle": "candle_status", "pnl_close": "close_status",
-          "pnl_after3": "after3_status"}
+          "pnl_after3": "after3_status", "sig_pnl": "sig_status"}
 
 
 def totals(t, col="pnl"):
@@ -807,16 +834,36 @@ def compare(t):
 
 
 def by_verdict(t):
-    """Did the 3-candle label separate winners from losers?"""
+    """Did the 3-candle label separate winners from losers? All bought right
+    after the label, so every row is a trade that could really be taken."""
     rows = []
     for name in ("STRONG BUY", "WATCH", "AVOID"):
         g = t[t.verdict == name]
-        a, b = totals(g), totals(g, "pnl_after3")
+        a = totals(g, "sig_pnl")
         if len(g):
-            rows.append({"Signal": name, "Trades": a["trades"], "Win %": round(a["win"]),
-                         "P&L Rs": round(a["pnl"]), "Bought after 3rd candle": b["trades"],
-                         "Win % then": round(b["win"]), "P&L Rs then": round(b["pnl"])})
+            done = g[g.sig_status != "OPEN"]
+            rows.append({"Signal": name, "Closed trades": a["trades"], "Win %": round(a["win"]),
+                         "P&L Rs": round(a["pnl"]), "Worst trade Rs": done.sig_pnl.min(),
+                         "15M P&L": g.sig_15m.sum(), "30M P&L": g.sig_30m.sum(),
+                         "45M P&L": g.sig_45m.sum(), "1H P&L": g.sig_60m.sum(),
+                         "P&L with EMA21 stop": round(totals(g, "pnl_after3")["pnl"])})
     return pd.DataFrame(rows)
+
+
+def strong_by_day(t):
+    g = t[(t.verdict == "STRONG BUY") & (t.sig_status != "OPEN") & t.sig_pnl.notna()].groupby("date")
+    return pd.DataFrame({"Trades": g.size(), "Wins": g.sig_pnl.apply(lambda x: (x > 0).sum()),
+                         "P&L Rs": g.sig_pnl.sum()}).reset_index().rename(columns={"date": "Date"}).iloc[::-1]
+
+
+def option_name(r):
+    """'1300 CE', plus how far the strike was from the future at the signal."""
+    text = f"{float(r['strike']):g} {r['side']}"
+    fut = num(r.get("fut_at_signal"))
+    if not fut > 0:
+        return text
+    away = (float(r["strike"]) / fut - 1) * 100 * (1 if r["side"] == "CE" else -1)
+    return text + (" ATM" if abs(away) <= 1 else f" {'OTM' if away > 0 else 'ITM'} {abs(away):.0f}%")
 
 
 def by_setup(t):

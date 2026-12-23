@@ -91,45 +91,70 @@ tradable_only = st.sidebar.checkbox("Tradable only", False)
 all_strikes = st.sidebar.checkbox("Show every strike", False)
 st.sidebar.caption("These filters change the display only, never the paper log.")
 
-COLS = {"symbol": "Symbol", "cross": "100% candle", "verdict": "Signal", "buildup": "Build-up", "tradable": "Tradable", "chart": "Option chart",
-        "lots_candle": "Lots/candle", "strike": "Strike", "base": "Yday last",
-        "premium": "Premium", "gain": "Gain %", "max_gain": "Max gain %",
-        "entry": "Entry", "stop": "EMA21 stop", "ema_gap": "Risk at entry %", "best": "Best %",
-        "exit": "Exit/now", "status": "Status", "ret": "Trade %", "pnl": "P&L Rs", "candle_stop": "Candle SL", "pnl_candle": "P&L candle SL",
-        "close_entry": "Close entry", "close_status": "Close status", "pnl_close": "P&L after close",
-        "checks": "Signal checks", "after3_entry": "Price after 3rd candle",
-        "pnl_after3": "P&L if bought then", "fut_price_chg": "Future %", "fut_oi_chg": "Future OI %", "fut_oi_x": "Future OI Δx",
-        "opt_buildup": "Option OI", "opt_oi_chg": "Option OI %", "opt_oi_x": "Option OI Δx", "spread": "Spread %", "why_not": "Why not"}
+COLS = {"symbol": "Symbol", "option": "ATM option", "cross": "100% candle", "signal": "Signal",
+        "buildup": "Build-up", "chart": "Option chart", "premium": "Premium", "gain": "Gain %",
+        "after3_entry": "Entry", "sig_15m": "15M P&L", "sig_30m": "30M P&L", "sig_45m": "45M P&L",
+        "sig_60m": "1H P&L", "sig_exit": "Exit", "sig_stop": "Strong-buy candle SL",
+        "sig_status": "Status", "sig_pnl": "P&L if bought then", "checks": "Signal checks",
+        "fut_price_chg": "Future %", "fut_oi_chg": "Future OI %", "fut_oi_x": "Future OI Δx",
+        "opt_buildup": "Option OI", "opt_oi_chg": "Option OI %", "opt_oi_x": "Option OI Δx",
+        "spread": "Spread %", "why_not": "Why not"}
+WORDS = ["option", "cross", "signal", "buildup", "sig_status", "checks", "opt_buildup", "why_not"]
+RUPEES = ["15M P&L", "30M P&L", "45M P&L", "1H P&L", "P&L if bought then"]
+SIGNALS = ["STRONG BUY", "WATCH", "AVOID", "WAIT", "OTHER"]
 LINK = {"Option chart": st.column_config.LinkColumn(display_text="Open chart")}
 
 
 def colour(v):
-    return {"STRONG BUY": "color: #1a9850; font-weight: bold", "AVOID": "color: #d73027",
-            "WATCH": "color: #b8860b", "Long build-up": "color: #1a9850", "Short covering": "color: #66bd63",
+    if str(v).startswith("STRONG BUY"):
+        return "color: #1a9850; font-weight: bold"
+    return {"AVOID": "color: #d73027", "WATCH": "color: #b8860b",
+            "Long build-up": "color: #1a9850", "Short covering": "color: #66bd63",
             "Short build-up": "color: #d73027", "Long unwinding": "color: #f46d43",
-            "Yes": "color: #1a9850", "No": "color: #d73027"}.get(v, "")
+            "OPEN": "color: #4a90d9", "STOP": "color: #d73027"}.get(
+                str(v).rsplit(" ", 1)[0] if ":" in str(v) else v, "")
 
 
-def table(rows, side):
+def money_colour(v):
+    return "" if pd.isna(v) or v == 0 else "color: #1a9850" if v > 0 else "color: #d73027"
+
+
+def group(r):
+    v = r.get("verdict")
+    return v if v in SIGNALS else "OTHER"
+
+
+def table(rows, side, wanted):
     rows = [r for r in rows if r["side"] == side
             and (all_strikes or r["primary"] == "Yes")
             and (not tradable_only or r["tradable"] == "Yes")]
     if not rows:
         st.info(f"No {side} option has doubled in this session so far.")
         return
-    df = pd.DataFrame(rows).reindex(columns=[c for c in COLS if c != "cross"] + ["cross_time"])
-    for c in ("buildup", "verdict", "checks"):
-        df[c] = df[c].fillna("-")
-    df["opt_buildup"] = df["opt_buildup"].fillna("-")
-    df["cross"] = [f"{t:%H:%M}" for t in df.cross_time]
-    df = df[list(COLS)].rename(columns=COLS)
-    nums = ["Lots/candle", "Strike", "Yday last", "Premium", "Gain %", "Max gain %",
-            "Entry", "EMA21 stop", "Risk at entry %", "Best %", "Exit/now", "Trade %", "P&L Rs", "Candle SL", "P&L candle SL", "Close entry", "P&L after close",
-            "Price after 3rd candle", "P&L if bought then", "Future %", "Future OI %", "Future OI Δx", "Option OI %", "Option OI Δx", "Spread %"]
+    shown = [r for r in rows if not wanted or group(r) in wanted]
+    hidden = pd.Series([group(r) for r in rows if r not in shown]).value_counts()
+    if len(hidden):
+        st.caption("Hidden by the Signal filter: " + ", ".join(f"{n} {k}" for k, n in hidden.items()))
+    if not shown:
+        st.info(f"No {side} stock matches the Signal filter now.")
+        return
+    out = []
+    for r in shown:
+        # a label is decided 15 minutes after its 100% candle starts
+        at = f" {r['cross_time'] + pd.Timedelta(minutes=15):%H:%M}"
+        known = group(r) in ("STRONG BUY", "WATCH", "AVOID")
+        out.append({**r, "option": en.option_name(r), "cross": f"{r['cross_time']:%H:%M}",
+                    "signal": (r.get("verdict") or "-") + (at if known else "")})
+    df = pd.DataFrame(out).reindex(columns=list(COLS))
+    df[WORDS] = df[WORDS].astype(object).where(df[WORDS].notna(), "-").replace("", "-")
+    df = df.rename(columns=COLS)
+    words = [COLS[c] for c in WORDS] + ["Symbol", "Option chart"]
+    nums = [c for c in df.columns if c not in words]
     df[nums] = df[nums].apply(pd.to_numeric, errors="coerce")
-    blank = [c for c in nums if df[c].isna().all()]  # e.g. live prices in a saved session
-    df, nums = df.drop(columns=blank), [c for c in nums if c not in blank]
-    st.dataframe(df.style.map(colour, subset=["Tradable", "Build-up", "Signal"]).format(precision=1, na_rep="-", subset=nums),
+    st.dataframe(df.style.map(colour, subset=["Signal", "Build-up", "Status", "Option OI"])
+                 .map(money_colour, subset=RUPEES)
+                 .format(precision=1, na_rep="-", subset=[c for c in nums if c not in RUPEES])
+                 .format("{:,.0f}", na_rep="-", subset=RUPEES),
                  hide_index=True, column_config=LINK)
 
 
@@ -180,6 +205,20 @@ def detail_view():
 
 def pnl_view(session):
     t = en.trades(en.read_log())
+    strong = en.totals(t[t.verdict == "STRONG BUY"], "sig_pnl")
+    st.metric("STRONG BUY only", f"Rs {strong['pnl']:,.0f}",
+              f"{strong['trades']} closed trades, {strong['win']:.0f}% wins", delta_color="off")
+    verdict = en.by_verdict(t)
+    if len(verdict):
+        st.caption("Bought just after the signal, stop at the low of the signal candle, else sold at "
+                   "3:10. 15M to 1H = simply holding that long. The label came from 3 trades and is "
+                   "unproven: it helps only if STRONG BUY clearly beats AVOID.")
+        st.dataframe(verdict, hide_index=True)
+        days = en.strong_by_day(t)
+        if len(days):
+            st.markdown("**STRONG BUY by day**")
+            st.dataframe(days, hide_index=True)
+    st.divider()
     done = en.totals(t)
     live = t[(t.status == "OPEN") & (t.date == session)]
     stale = t[(t.status == "OPEN") & (t.date != session)]
@@ -205,12 +244,6 @@ def pnl_view(session):
         st.markdown("**P&L by stock**")
         st.dataframe(stock.rename(columns={"symbol": "Symbol"}).sort_values("P&L", ascending=False),
                      hide_index=True)
-        verdict = en.by_verdict(t)
-        if len(verdict):
-            st.markdown("**P&L by Signal**")
-            st.caption("Signal is decided when the 3rd candle closes, so the price is different by "
-                       "then: judge it by the last two columns. Made from 3 trades and not proven.")
-            st.dataframe(verdict, hide_index=True)
         setup = en.by_setup(t)
         if len(setup):
             st.markdown("**P&L by build-up**")
@@ -265,12 +298,14 @@ def show(res):
     if latest:
         st.success("Latest to reach 100%: " + ", ".join(
             f"{r['symbol']} {r['strike']:g} {r['side']} ({r['cross_time']:%H:%M} candle)" for r in latest))
+    wanted = st.multiselect("Signal", SIGNALS, default=["STRONG BUY"], key="signal_filter",
+                            help="WAIT = 3rd candle not closed yet. Clear all to see everything.")
     ce, pe, det, pnl_tab, near, log_tab = st.tabs(
         ["CE · 100%+", "PE · 100%+", "5-min detail", "P&L", "Approaching", "Paper log"])
     with ce:
-        table(res["rows"], "CE")
+        table(res["rows"], "CE", wanted)
     with pe:
-        table(res["rows"], "PE")
+        table(res["rows"], "PE", wanted)
     with pnl_tab:
         pnl_view(str(res["session"]))
     with near:
