@@ -36,10 +36,13 @@ def tr(prices, now=EOD, base=100, hist=HIST):
 flat = lambda p, n: [(p,p)]*n
 UP = [(190,205)] + flat(205,4)          # bought at 200 in the first minute
 
-def test_target():
-    r = tr(UP + [(205,310)] + flat(310,9))
-    assert (r["entry"], r["status"], r["exit"], r["target"], r["pnl"]) == (200,"TARGET",300,300,4800)
-    assert f"{r['exit_time']:%H:%M}" == "09:40"
+def test_no_target_profit_runs():
+    r = tr(UP + [(205,310)] + flat(310,9) + flat(500,325))          # +50% passed at once, still held
+    assert (r["entry"], r["status"], r["exit"], r["pnl"]) == (200,"DAY EXIT",500,14800) and r["best"] == 150.0
+def test_best_is_only_while_held():
+    r = tr(UP + flat(300,5) + flat(60,5) + flat(900,325))           # stopped, then runs without us
+    assert r["status"] == "STOP" and r["exit"] == 900 and r["best"] == 350.0    # sold at that minute's open
+    r = tr(UP + flat(300,5) + flat(60,5) + [(70,70)] + flat(900,324)); assert (r["exit"], r["best"]) == (70, 50.0)
 def test_no_ten_percent_stop():
     r = tr(UP + flat(150,340)); assert r["status"] == "DAY EXIT" and r["exit"] == 150   # -25% but above EMA21
 def test_ema_stop_sells_at_next_open():
@@ -53,10 +56,8 @@ def test_ema_stop_trails_up():
     r = tr(up + flat(190,340)); assert r["status"] == "STOP" and r["exit"] == 190 and r["stop"] > 190 > 90
 def test_stop_not_known_before_candle_closes():
     r = tr(UP + [(205,60)] + flat(60,2), now=datetime(2026,12,22,9,43)); assert r["status"] == "OPEN" and r["exit"] == 60
-def test_opens_over_target():
-    r = tr(UP + flat(330,10)); assert (r["status"], r["exit"]) == ("TARGET", 330)
 def test_gap_open_entry():
-    r = tr(flat(230,340)); assert r["entry"] == 230 and r["target"] == 345
+    r = tr(flat(230,340)); assert r["entry"] == 230
 def test_day_exit_time_and_after_1510_ignored():
     r = tr(UP + flat(205,335) + [(205,900)]*5); assert r["status"] == "DAY EXIT" and f"{r['exit_time']:%H:%M}" == "15:14"
 def test_too_little_history_is_not_traded():
@@ -122,12 +123,12 @@ def test_scan_and_log(tmp_path, now, flipped):
     prim=[r for r in res["rows"] if r["primary"]=="Yes"]
     assert [r["security_id"] for r in prim]==["102"]
     assert "NSE:APARINDS261229P15000&" in "".join(r["chart"] for r in res["rows"])
-    assert prim[0]["status"]=="TARGET"
+    assert prim[0]["status"]=="DAY EXIT"
     p = str(tmp_path/"l.csv"); en.save_log(res["rows"],p); en.save_log(res["rows"],p)
     log = en.read_log(p); assert len(log)==2
     t = en.trades(log); one = prim[0]["pnl"]
     assert en.totals(t)=={"trades":1,"pnl":one,"win":100.0}
-    g = en.by_group(t,["symbol"]); assert list(g["P&L"])==[one] and list(g["Target hit"])==[1] and list(g["P&L candle SL"])==[prim[0]["pnl_candle"]]
+    g = en.by_group(t,["symbol"]); assert list(g["P&L"])==[one] and list(g["Stop hit"])==[0] and list(g["P&L candle SL"])==[prim[0]["pnl_candle"]]
 def test_timestamp_ist():
     ts = int(datetime(2026,12,22,9,15,tzinfo=en.IST).timestamp())
     df = en.to_frame(dict(timestamp=[ts],open=[1],high=[1],low=[1],close=[1],volume=[1]))
@@ -199,7 +200,7 @@ def test_saved_session(tmp_path):
     day = en.Scanner(Fake(False), lambda: en.parse_master(MASTER), lambda: EOD, NONE).scan(); en.save_log(day["rows"], p)
     r = en.saved_session(p); assert r["session"] == "2026-12-22" and len(r["rows"]) == 2
     t = [x for x in r["rows"] if x["primary"]=="Yes"][0]
-    assert t["pnl"] == 4308 and f"{t['cross_time']:%H:%M}" == "09:20" and "261229P14900" in t["chart"]
+    assert t["pnl"] == 5846 and f"{t['cross_time']:%H:%M}" == "09:20" and "261229P14900" in t["chart"]
     assert en.market_not_open(NIGHT) and not en.market_not_open(datetime(2026,12,23,9,15)) and en.market_not_open(datetime(2026,12,26,11,0))
 
 # like APARINDS: spike to 210 then 158 at the 9:35 close; 9:40 candle closes 236; then runs
@@ -207,9 +208,9 @@ APAR = [(125,150),(150,210),(210,170),(170,160),(160,158)] + [(170,163),(163,180
 
 def test_apar_shape():
     r = tr(APAR, base=97)                                            # EMA21 near 90: the 158 close does not stop it
-    assert (r["entry"], r["status"], r["exit"]) == (194, "TARGET", 291) and r["ema_gap"] == round((90/194-1)*100,1)
-    assert (r["candle_stop"], r["candle_status"]) == (125, "TARGET")
-    assert f"{r['close_time']:%H:%M}" == "09:40" and r["close_entry"] == 236 and (r["close_status"], r["close_exit"]) == ("TARGET", 354)
+    assert (r["entry"], r["status"], r["exit"]) == (194, "DAY EXIT", 360) and r["ema_gap"] == round((90/194-1)*100,1)
+    assert (r["candle_stop"], r["candle_status"]) == (125, "DAY EXIT")
+    assert f"{r['close_time']:%H:%M}" == "09:40" and r["close_entry"] == 236 and (r["close_status"], r["close_exit"]) == ("DAY EXIT", 360)
 def test_close_entry_waits_and_expires():
     at = lambda h, m: datetime(2026,12,22,h,m)
     def f(p, now, **k): m = m1(p, **k); return en.close_entry_trade(m, to5(m), 194, 50, D, now)["close_status"]
@@ -236,7 +237,7 @@ def test_buildup_failure_never_breaks_scan():
             if ins == "FUTSTK": raise en.DhanError("busy")
             return super().candles(sid, seg, ins, a, b, interval)
     r = [x for x in en.Scanner(Down(False), lambda: en.parse_master(MASTER), lambda: EOD, NONE).scan()["rows"] if x["primary"]=="Yes"][0]
-    assert r["buildup"] is None and r["pnl"] == 4308
+    assert r["buildup"] is None and r["pnl"] == 5846
 def test_buildup_backfill_and_grouping(tmp_path):
     import backfill as bf
     p = str(tmp_path/"l.csv"); en.save_log(en.Scanner(Fake(False), lambda: en.parse_master(MASTER), lambda: EOD, NONE).scan()["rows"], p)
@@ -312,10 +313,10 @@ def test_convert_old_days(tmp_path):
             return to5(m)
     k = K(); n, bad = bf.convert(k, date(2026,12,23), p, str(tmp_path)); assert n == 0 and "run this again" in bad[0]
     k.down = False; assert bf.convert(k, date(2026,12,23), p, str(tmp_path)) == (1, [])
-    log = en.read_log(p); assert log.rule.value_counts().to_dict() == {"v3": 2, "v4": 2}
-    v3, v4 = [log[(log.rule == x) & (log.primary == "Yes")].iloc[0] for x in ("v3","v4")]
-    assert (v3.status, v3.pnl) == ("STOP", -1164) and (v4.status, v4.exit) == ("TARGET", 291) and v4.buildup == "Short build-up" and v4.cross_time == "09:35"
+    log = en.read_log(p); assert log.rule.value_counts().to_dict() == {"v3": 2, "v5": 2}
+    v3, v4 = [log[(log.rule == x) & (log.primary == "Yes")].iloc[0] for x in ("v3","v5")]
+    assert (v3.status, v3.pnl) == ("STOP", -1164) and (v4.status, v4.exit) == ("DAY EXIT", 360) and pd.isna(v4.target) and v4.buildup == "Short build-up" and v4.cross_time == "09:35"
     assert bf.convert(k, date(2026,12,23), p, str(tmp_path)) == (0, [])       # safe to run twice
     assert en.totals(en.trades(log))["trades"] == 1 and en.saved_session(p)["session"] == "2026-12-22" and len(en.saved_session(p)["rows"]) == 2
     t = en.compare(en.trades(log)); assert list(t.Rule)[0] == "EMA21 stop (main rule)" and len(t) == 4 and not t.Rule.str.contains("10%").any()
-    en.save_log([dict(r, rule="v4", cross_time=datetime(2026,12,22,9,35), exit_time=None, close_time=None)], p)   # later saves accept the file
+    en.save_log([dict(r, rule="v5", cross_time=datetime(2026,12,22,9,35), exit_time=None, close_time=None)], p)   # later saves accept the file
