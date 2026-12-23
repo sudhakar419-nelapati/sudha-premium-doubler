@@ -37,6 +37,12 @@ loading anything, so a public link does not expose it or use your Dhan quota.
 - P&L: rupees for 1 lot after 2% assumed cost.
 - Compared on the same trades: stop at the low of the 100% candle; buying after a 5-minute
   candle closes above +100%; buying 5 minutes later.
+- Signal (label only, made from 3 trades, unproven): read when the 3rd candle closes. Volume:
+  candles 2-3 average above candle 1. Price: candle 3 closes above entry. OI: no premium fall
+  with OI rising. 3 of 3 = STRONG BUY, 2 = WATCH, else AVOID. `pnl_after3` = bought at that time.
+- Signal trade (the CE and PE tables): bought at the next minute's open after the 3rd candle
+  closes; stop at that candle's low; else the close of the 15:10 candle. `sig_15m` to `sig_60m`
+  = holding for that long, ignoring the stop. The main rule v5 is still logged unchanged.
 - Build-up (label only, never a filter): stock futures price and OI against yesterday's last
   candle, read when the 100% candle closes. OI is this month plus next month, so expiry-week
   rollover is not mistaken for exits. OI change under 0.5% = Neutral.
