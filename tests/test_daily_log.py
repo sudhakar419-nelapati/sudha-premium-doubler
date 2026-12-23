@@ -50,3 +50,17 @@ def test_signal_in_first_candle():
 
 def test_empty_dhan_reply_does_not_crash():
     e = en.to_frame({}); assert en.evaluate(e, D, Y, 50, EOD) is None and dl.underlying(e, D, Y, EOD) == {}
+
+def test_raw_and_market(tmp_path):
+    s = en.Scanner(F2(False), lambda: en.parse_master(MASTER), lambda: EOD, NONE); s.scan(); n0 = []
+    real = s.dhan.candles; s.dhan.candles = lambda *a, **k: (n0.append(a[2]), real(*a, **k))[1]
+    n, bad = dl.save_raw(s.dhan, s.master, dl.scanned_options(s), D, str(tmp_path), lambda m: None)
+    assert (n, bad) == (5, []) and sorted(n0) == ["EQUITY","FUTSTK","FUTSTK"]        # options reuse the scan's candles
+    r = pd.read_csv(tmp_path/"2026-12-22_raw.csv.gz"); assert list(r.columns) == dl.RAW
+    assert r.kind.value_counts().to_dict() == {"option": 150, "future": 150, "stock": 75}
+    o = r[(r.security_id == 102)]; assert o.time.iloc[0] == "09:15" and (o.oi == 1200).all() and (o.volume == 5000).all()  # from 9:15, before the signal
+    assert dl.save_market(s.market, D, str(tmp_path)) == 2
+    m = pd.read_csv(tmp_path/"2026-12-22_market.csv.gz"); assert set(m.security_id) == {101,102} and (m.volume == 90000).all()
+def test_raw_survives_failures(tmp_path):
+    f = F2(False); f.fail = True
+    n, bad = dl.save_raw(f, en.parse_master(MASTER), [], D, str(tmp_path), lambda m: None); assert n == 2 and len(bad) == 1
