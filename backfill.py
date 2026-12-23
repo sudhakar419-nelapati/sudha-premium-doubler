@@ -46,6 +46,7 @@ def convert(dhan, today, path=None, folder=LOG_DIR):
                     bad.append(f"{day_text} not saved, run this again: {r['symbol']}: {e}")
                     failed = True
                     break
+                r.update(en.NO_TRADE, target=None)
                 r.update(base=float(r["base"]), lot=float(r["lot"]),
                          cross_time=pd.Timestamp(f"{day_text} {r['cross_time']}"))
                 m = ones[ones.security_id.astype(str) == str(r["security_id"])].sort_values("t")
@@ -55,7 +56,7 @@ def convert(dhan, today, path=None, folder=LOG_DIR):
                     bad.append(f"{day_text} {r['symbol']}: no saved 1-minute candles")
                     continue
                 now = f"{r['status']} Rs {r['pnl']:,.0f}" if r["pnl"] is not None else r["status"]
-                print(f"  {day_text} {r['symbol']} {r['side']}: before {was} | EMA21 {now} "
+                print(f"  {day_text} {r['symbol']} {r['side']}: before {was} | now {now}, best +{r['best']}% "
                       f"(risk at entry {r['ema_gap']}%)")
                 for k in ("cross_time", "exit_time", "close_time"):
                     r[k] = f"{r[k]:%H:%M}" if r[k] is not None else None
@@ -103,7 +104,7 @@ def backfill_buildup(dhan, futs, today, path=None):
 if __name__ == "__main__":
     try:
         dhan = en.Dhan(*en.credentials())
-        print("Replaying earlier days with the EMA21 stop:")
+        print("Replaying earlier days with the current rule:")
         k, bad = convert(dhan, en.now_ist().date())
         print(f"Replayed {k} signals.")
         for x in bad:

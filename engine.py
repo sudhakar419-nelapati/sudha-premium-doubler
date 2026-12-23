@@ -20,17 +20,16 @@ MASTER_URL = "https://images.dhan.co/api-data/api-scrip-master-detailed.csv"
 
 # ---- Paper-test rules. Do not change these during a test; if you must,
 # change RULE_VERSION too so old and new rows are never mixed. ----
-RULE_VERSION = "v4"
+RULE_VERSION = "v5"
 THRESHOLD = 100.0        # % gain over yesterday's last 5m candle close
 STRIKE_BAND = 0.10       # strikes within 10% of the stock price
 MIN_BASE = 2.0           # ignore options that closed below Rs 2 yesterday
 MIN_ENTRY = 5.0          # Tradable: entry premium at least Rs 5
 MIN_CROSS_LOTS = 10      # Tradable: lots traded in the crossing candle
-TARGET_PCT = 50.0        # sell when the option is this % above the entry price
 EMA_LEN = 21             # stop: a 5-minute candle closing below the option's EMA21
 MAX_FILL_DELAY = 10      # minutes; for the "5 min later" comparison only
 LAST_ENTRY = time(14, 30)
-DAY_EXIT = time(15, 10)  # target not hit: sell at the close of the 15:10 candle
+DAY_EXIT = time(15, 10)  # still open: sell at the close of the 15:10 candle
 COST_PCT = 2.0           # assumed round-trip cost, % of entry premium
 # -------------------------------------------------------------------
 MIN_OI_CHG = 0.5         # OI change below this % is called Neutral (label only)
@@ -47,7 +46,7 @@ LOG_COLS = ["rule", "date", "symbol", "side", "strike", "expiry", "security_id",
             "close_time", "close_entry", "close_status", "close_exit", "pnl_close",
             "buildup_before", "buildup", "fut_price_chg", "fut_oi_chg",
             "opt_buildup", "opt_oi_chg", "fut_oi_x", "opt_oi_x",
-            "ema_gap"]
+            "ema_gap", "best"]
 
 
 def now_ist():
@@ -165,22 +164,13 @@ def tv_link(symbol, expiry, side, strike):
 
 
 def fixed_stop_trade(m, start, entry, lot, session, now, stop, stop_from):
-    """Candle-low comparison. Stop is a fixed price, active from `stop_from`.
-    If one minute touches both stop and target, the stop is counted."""
+    """Candle-low comparison. Stop is a fixed price, active from `stop_from`."""
     end = datetime.combine(session, DAY_EXIT) + timedelta(minutes=5)
     held = m[(m.t >= start) & (m.t < end)]
-    target = entry * (1 + TARGET_PCT / 100)
-    status = price = None
-    for c in held.itertuples():
-        if c.t > start and c.open >= target:
-            status, price = "TARGET", c.open
-        elif c.t >= stop_from and c.low <= stop:
-            status, price = "STOP", min(stop, c.open)
-        elif c.high >= target:
-            status, price = "TARGET", target
-        if status:
-            break
-    if status is None:
+    hit = held[(held.t >= stop_from) & (held.low <= stop)]
+    if len(hit):
+        status, price = "STOP", min(stop, hit.open.iloc[0])
+    else:
         status, price = ("DAY EXIT" if now >= end else "OPEN"), held.close.iloc[-1]
     return dict(status=status, exit=round(float(price), 2), pnl=rupees(price, entry, lot))
 
@@ -191,8 +181,8 @@ def rupees(price, entry, lot):
 
 def ema_trade(m, five, start, entry, lot, session, now):
     """Main rule. One lot bought at `entry` in the 1-minute candle at `start`.
-    Sold at the target, or at the next minute's open after a 5-minute candle
-    closes below EMA21, else at the close of the 15:10 candle. EMA21 is of the
+    Sold at the next minute's open after a 5-minute candle closes below EMA21,
+    else at the close of the 15:10 candle. There is no target. EMA21 is of the
     option's own 5-minute closes, so the stop rises with the price."""
     five_min = timedelta(minutes=5)
     f = five[five.t + five_min <= now].sort_values("t").reset_index(drop=True)
@@ -205,24 +195,17 @@ def ema_trade(m, five, start, entry, lot, session, now):
     sell = under.t.iloc[0] + five_min if len(under) else None
     end = datetime.combine(session, DAY_EXIT) + five_min
     held = m[(m.t >= start) & (m.t < end)]
-    target = entry * (1 + TARGET_PCT / 100)
-    status = when = price = None
-    for c in held.itertuples():
-        if c.t > start and c.open >= target:
-            status, price = "TARGET", c.open
-        elif sell is not None and c.t >= sell:
-            status, price = "STOP", c.open
-        elif c.high >= target:
-            status, price = "TARGET", target
-        if status:
-            when = c.t
-            break
-    if status is None:
+    out = held[held.t >= sell] if sell is not None else held.iloc[:0]
+    if len(out):
+        status, when, price = "STOP", out.t.iloc[0], out.open.iloc[0]
+        held = held[held.t < when]
+    else:
         price = held.close.iloc[-1]
         status, when = ("DAY EXIT", held.t.iloc[-1]) if now >= end else ("OPEN", None)
     price = float(price)
     upto = f.t + five_min <= (when if when is not None else now)
-    return dict(status=status, exit_time=when, exit=round(price, 2), target=round(target, 2),
+    return dict(status=status, exit_time=when, exit=round(price, 2),
+                best=round((max(held.high.max(), price) / entry - 1) * 100, 1),
                 stop=round(float(ema[upto].iloc[-1]), 2),  # EMA21 now, or at the exit
                 ema_gap=round((ema[known].iloc[-1] / entry - 1) * 100, 1),
                 ret=round((price / entry - 1) * 100, 1), unclear="No",
@@ -233,12 +216,12 @@ NO_TRADE = dict(entry=None, stop=None, target=None, exit_time=None, exit=None, r
                 unclear=None, capital=None, pnl=None, pnl_delayed=None,
                 candle_stop=None, candle_status=None, candle_exit=None, pnl_candle=None,
                 close_time=None, close_entry=None, close_status=None, close_exit=None,
-                pnl_close=None, ema_gap=None)
+                pnl_close=None, ema_gap=None, best=None)
 
 
 def close_entry_trade(m, five, level, lot, session, now):
     """Comparison only: wait for a 5-minute candle to CLOSE at or above +100%,
-    then buy at the next minute's open. Same EMA21 stop, target and day exit."""
+    then buy at the next minute's open. Same EMA21 stop and day exit."""
     out = dict(close_time=None, close_entry=None, close_exit=None, pnl_close=None)
     closes = m.groupby(m.t.dt.floor("5min")).close.last()
     for t, close in closes.items():
@@ -791,8 +774,7 @@ def by_group(t, keys):
     if c.empty:
         return pd.DataFrame()
     g = c.groupby(keys)
-    out = pd.DataFrame({"Trades": g.size(), "Target hit": g.status.apply(lambda x: (x == "TARGET").sum()),
-                        "Stop hit": g.status.apply(lambda x: (x == "STOP").sum()),
+    out = pd.DataFrame({"Trades": g.size(), "Stop hit": g.status.apply(lambda x: (x == "STOP").sum()),
                         "Wins": g.pnl.apply(lambda x: (x > 0).sum()),
                         "Capital": g.capital.sum(), "P&L": g.pnl.sum()}).reset_index()
     done = c[c.candle_status != "OPEN"]

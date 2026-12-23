@@ -10,9 +10,8 @@ import engine as en
 st.set_page_config(page_title="Premium Doubler", layout="wide")
 st.title("Premium Doubler")
 st.caption("F&O stock options up 100% or more from yesterday's last 5-minute candle. "
-           "Paper only: buy 1 lot at +100%, sell at another "
-           f"+{en.TARGET_PCT:g}% on the entry price, stop loss = 5-minute close below the "
-           f"option's EMA{en.EMA_LEN}, else exit at 3:10.")
+           "Paper only: buy 1 lot at +100%, no target, stop loss = "
+           f"5-minute close below the option's EMA{en.EMA_LEN}, else exit at 3:10.")
 
 
 @st.cache_resource(max_entries=2)
@@ -95,7 +94,7 @@ st.sidebar.caption("These filters change the display only, never the paper log."
 COLS = {"symbol": "Symbol", "cross": "100% candle", "buildup": "Build-up", "tradable": "Tradable", "chart": "Option chart",
         "lots_candle": "Lots/candle", "strike": "Strike", "base": "Yday last",
         "premium": "Premium", "gain": "Gain %", "max_gain": "Max gain %",
-        "entry": "Entry", "stop": "EMA21 stop", "ema_gap": "Risk at entry %", "target": "Target",
+        "entry": "Entry", "stop": "EMA21 stop", "ema_gap": "Risk at entry %", "best": "Best %",
         "exit": "Exit/now", "status": "Status", "ret": "Trade %", "pnl": "P&L Rs", "candle_stop": "Candle SL", "pnl_candle": "P&L candle SL",
         "close_entry": "Close entry", "close_status": "Close status", "pnl_close": "P&L after close",
         "fut_price_chg": "Future %", "fut_oi_chg": "Future OI %", "fut_oi_x": "Future OI Δx",
@@ -122,7 +121,7 @@ def table(rows, side):
     df["cross"] = [f"{t:%H:%M}" for t in df.cross_time]
     df = df[list(COLS)].rename(columns=COLS)
     nums = ["Lots/candle", "Strike", "Yday last", "Premium", "Gain %", "Max gain %",
-            "Entry", "EMA21 stop", "Risk at entry %", "Target", "Exit/now", "Trade %", "P&L Rs", "Candle SL", "P&L candle SL", "Close entry", "P&L after close",
+            "Entry", "EMA21 stop", "Risk at entry %", "Best %", "Exit/now", "Trade %", "P&L Rs", "Candle SL", "P&L candle SL", "Close entry", "P&L after close",
             "Future %", "Future OI %", "Future OI Δx", "Option OI %", "Option OI Δx", "Spread %"]
     df[nums] = df[nums].apply(pd.to_numeric, errors="coerce")
     blank = [c for c in nums if df[c].isna().all()]  # e.g. live prices in a saved session
@@ -191,7 +190,8 @@ def pnl_view(session):
                "per day, Tradable = Yes only. Candle-low stop = low of the 5-minute candle that reached +100%. "
                "Buy after close = wait for a 5-minute candle to close above +100%. "
                "EMA21 stop = sell after a 5-minute candle closes below the option's EMA21; it moves up "
-               "with the price. Risk at entry = how far EMA21 was below the buying price.")
+               "with the price. Risk at entry = how far EMA21 was below the buying price. "
+               "Best = highest gain while the trade was open, to help choose a target later.")
     if len(stale):
         st.warning(f"{len(stale)} older trades were never closed in the log, so they are left out. "
                    "Run run_log.py after 3:45 pm each day.")
@@ -212,8 +212,8 @@ def pnl_view(session):
         st.dataframe(en.by_group(t, ["date"]).rename(columns={"date": "Date"}).iloc[::-1], hide_index=True)
     if len(live):
         st.markdown("**Open trades**")
-        st.dataframe(live[["symbol", "side", "strike", "entry", "stop", "target", "exit", "ret", "pnl"]].rename(
-            columns={"exit": "now", "ret": "trade %", "pnl": "P&L Rs"}), hide_index=True)
+        st.dataframe(live[["symbol", "side", "strike", "entry", "stop", "best", "exit", "ret", "pnl"]].rename(
+            columns={"exit": "now", "ret": "trade %", "best": "best %", "pnl": "P&L Rs"}), hide_index=True)
 
 
 @st.fragment(run_every="120s")

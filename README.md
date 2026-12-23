@@ -24,13 +24,14 @@ You can also leave the token out of Secrets and paste it in the left sidebar. Wi
 Optional: add `APP_PIN = "..."` in Secrets. The dashboard then asks for it before
 loading anything, so a public link does not expose it or use your Dhan quota.
 
-## Paper rule v4
+## Paper rule v5
 - Base: close of yesterday's last 5-minute candle, at least Rs 2.
 - Universe: nearest expiry, strikes within 10% of the stock price.
 - Buy: 1 lot when the option reaches +100%, up to the 14:30 candle. If it opened above
   that, the opening price of that minute is used.
-- Sell: target +50% on the entry price; or stop loss when a 5-minute candle closes below the
-  option's own EMA21, sold at the next minute's open; else the close of the 15:10 candle.
+- Sell: no target. Stop loss when a 5-minute candle closes below the option's own EMA21, sold
+  at the next minute's open; else the close of the 15:10 candle.
+- `best` = highest gain while the trade was open, recorded to choose a target later.
 - `ema_gap` = how far EMA21 was below the entry price when bought: the rough risk.
 - Options with fewer than 21 earlier 5-minute candles are not traded (`NO EMA`).
 - P&L: rupees for 1 lot after 2% assumed cost.
