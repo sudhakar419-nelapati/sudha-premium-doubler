@@ -24,18 +24,23 @@ You can also leave the token out of Secrets and paste it in the left sidebar. Wi
 Optional: add `APP_PIN = "..."` in Secrets. The dashboard then asks for it before
 loading anything, so a public link does not expose it or use your Dhan quota.
 
-## Paper rule v3
+## Paper rule v4
 - Base: close of yesterday's last 5-minute candle, at least Rs 2.
 - Universe: nearest expiry, strikes within 10% of the stock price.
 - Buy: 1 lot when the option reaches +100%, up to the 14:30 candle. If it opened above
-  that, the opening price of that candle is used.
-- Sell: target +50% or stop loss -10% on the entry price, else the close of the 15:10
-  candle. Checked on 1-minute candles. If a minute touches both, it counts as a stop.
-- Second stop tracked on the same trades: low of the 5-minute candle that reached +100%,
-  active once that candle closes (no stop before that).
-- `unclear` = Yes in the log: the 1-minute candle cannot prove what came first.
+  that, the opening price of that minute is used.
+- Sell: target +50% on the entry price; or stop loss when a 5-minute candle closes below the
+  option's own EMA21, sold at the next minute's open; else the close of the 15:10 candle.
+- `ema_gap` = how far EMA21 was below the entry price when bought: the rough risk.
+- Options with fewer than 21 earlier 5-minute candles are not traded (`NO EMA`).
 - P&L: rupees for 1 lot after 2% assumed cost.
-- "If bought 5 min later": same rule, bought about 5 minutes after the signal.
+- Compared on the same trades: stop at the low of the 100% candle; buying after a 5-minute
+  candle closes above +100%; buying 5 minutes later.
+- Build-up (label only, never a filter): stock futures price and OI against yesterday's last
+  candle, read when the 100% candle closes. OI is this month plus next month, so expiry-week
+  rollover is not mistaken for exits. OI change under 0.5% = Neutral.
+- OI delta x: OI change in the 100% candle divided by the average 5-minute OI change over
+  the 20 candles before it. +3 = added at 3 times the usual pace, -3 = removed.
 - Tradable: 10+ lots in the signal candle and entry premium of Rs 5 or more.
 - One trade per stock and side: the first strike to reach +100%.
 
@@ -45,6 +50,11 @@ loading anything, so a public link does not expose it or use your Dhan quota.
 - `before_` columns were known before the signal candle: the only ones usable as filters.
 - `sig_` columns were known when that candle closed: usable only for a later entry.
 - `after_` columns are results.
+
+## 5-min detail
+Volume and OI for every 5-minute candle from the 100% candle onwards. Saved each evening in
+`logs/<date>_profile.csv`, so any past day can be opened. If a day is not saved, the app
+asks Dhan for it, which works only until that option expires.
 
 ## Limits
 - Run `run_log.py` the same evening. Overnight, Dhan can drop the previous close, and only

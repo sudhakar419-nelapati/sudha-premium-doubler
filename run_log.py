@@ -21,8 +21,7 @@ if __name__ == "__main__":
     today, all_ = en.totals(t[t.date == str(res["session"])]), en.totals(t)
     print(f"Closed P&L today Rs {today['pnl']:,.0f} ({today['trades']} trades) | "
           f"overall Rs {all_['pnl']:,.0f} ({all_['trades']} trades, {all_['win']:.0f}% wins)")
-    cs = en.totals(t, "pnl_candle")
-    print(f"Overall with candle-low stop Rs {cs['pnl']:,.0f} ({cs['win']:.0f}% wins)")
+    print(en.compare(t).to_string(index=False))
     if res["saved_only"]:
         print("Note: Dhan's previous-close data was gone, so only options already in "
               "paper_trades.csv were rechecked. Run this between 3:45 pm and midnight.")
@@ -30,6 +29,6 @@ if __name__ == "__main__":
         print("Session still open: run again after 3:45 pm for final results and the daily log.")
     else:
         n, problems = daily_log.save_day(sc, res)
-        print(f"Daily log saved: logs/{res['session']}_signals.csv ({n} signals)")
+        print(f"Daily log saved: logs/{res['session']}_signals.csv ({n} signals), plus 5-minute detail")
         for p in problems:
             print(f"  Missing data, left blank: {p}")

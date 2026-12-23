@@ -3,13 +3,15 @@ import hmac
 import pandas as pd
 import streamlit as st
 
+import daily_log
 import engine as en
 
 st.set_page_config(page_title="Premium Doubler", layout="wide")
 st.title("Premium Doubler")
 st.caption("F&O stock options up 100% or more from yesterday's last 5-minute candle. "
            "Paper only: buy 1 lot at +100%, sell at another "
-           f"+{en.TARGET_PCT:g}% on the entry price, stop loss {en.STOP_PCT:g}%, else exit at 3:10.")
+           f"+{en.TARGET_PCT:g}% on the entry price, stop loss = 5-minute close below the "
+           f"option's EMA{en.EMA_LEN}, else exit at 3:10.")
 
 
 @st.cache_resource(max_entries=2)
@@ -82,17 +84,21 @@ tradable_only = st.sidebar.checkbox("Tradable only", False)
 all_strikes = st.sidebar.checkbox("Show every strike", False)
 st.sidebar.caption("These filters change the display only, never the paper log.")
 
-COLS = {"symbol": "Symbol", "cross": "100% candle", "tradable": "Tradable", "chart": "Option chart",
+COLS = {"symbol": "Symbol", "cross": "100% candle", "buildup": "Build-up", "tradable": "Tradable", "chart": "Option chart",
         "lots_candle": "Lots/candle", "strike": "Strike", "base": "Yday last",
         "premium": "Premium", "gain": "Gain %", "max_gain": "Max gain %",
-        "entry": "Entry", "stop": "Stop", "target": "Target",
+        "entry": "Entry", "stop": "EMA21 stop", "ema_gap": "Risk at entry %", "target": "Target",
         "exit": "Exit/now", "status": "Status", "ret": "Trade %", "pnl": "P&L Rs", "candle_stop": "Candle SL", "pnl_candle": "P&L candle SL",
-        "spread": "Spread %", "why_not": "Why not"}
+        "close_entry": "Close entry", "close_status": "Close status", "pnl_close": "P&L after close",
+        "fut_price_chg": "Future %", "fut_oi_chg": "Future OI %", "fut_oi_x": "Future OI Δx",
+        "opt_buildup": "Option OI", "opt_oi_chg": "Option OI %", "opt_oi_x": "Option OI Δx", "spread": "Spread %", "why_not": "Why not"}
 LINK = {"Option chart": st.column_config.LinkColumn(display_text="Open chart")}
 
 
 def colour(v):
-    return {"Yes": "color: #1a9850", "No": "color: #d73027"}.get(v, "")
+    return {"Long build-up": "color: #1a9850", "Short covering": "color: #66bd63",
+            "Short build-up": "color: #d73027", "Long unwinding": "color: #f46d43",
+            "Yes": "color: #1a9850", "No": "color: #d73027"}.get(v, "")
 
 
 def table(rows, side):
@@ -103,32 +109,81 @@ def table(rows, side):
         st.info(f"No {side} option has doubled in this session so far.")
         return
     df = pd.DataFrame(rows).reindex(columns=[c for c in COLS if c != "cross"] + ["cross_time"])
+    df["buildup"] = df["buildup"].fillna("-")
+    df["opt_buildup"] = df["opt_buildup"].fillna("-")
     df["cross"] = [f"{t:%H:%M}" for t in df.cross_time]
     df = df[list(COLS)].rename(columns=COLS)
     nums = ["Lots/candle", "Strike", "Yday last", "Premium", "Gain %", "Max gain %",
-            "Entry", "Stop", "Target", "Exit/now", "Trade %", "P&L Rs", "Candle SL", "P&L candle SL", "Spread %"]
+            "Entry", "EMA21 stop", "Risk at entry %", "Target", "Exit/now", "Trade %", "P&L Rs", "Candle SL", "P&L candle SL", "Close entry", "P&L after close",
+            "Future %", "Future OI %", "Future OI Δx", "Option OI %", "Option OI Δx", "Spread %"]
     df[nums] = df[nums].apply(pd.to_numeric, errors="coerce")
     blank = [c for c in nums if df[c].isna().all()]  # e.g. live prices in a saved session
     df, nums = df.drop(columns=blank), [c for c in nums if c not in blank]
-    st.dataframe(df.style.map(colour, subset=["Tradable"]).format(precision=1, na_rep="-", subset=nums),
+    st.dataframe(df.style.map(colour, subset=["Tradable", "Build-up"]).format(precision=1, na_rep="-", subset=nums),
                  hide_index=True, column_config=LINK)
+
+
+DETAIL = {"time": "Candle", "price": "Premium", "price_chg": "Chg %", "volume": "Volume lots",
+          "volume_x": "Vol x", "oi": "OI lots", "oi_chg": "OI change", "oi_x": "OI Δx",
+          "label": "Option", "fut_price": "Future", "fut_chg": "Future %",
+          "fut_oi_chg": "Fut OI change", "fut_oi_x": "Fut OI Δx", "fut_label": "Future build-up"}
+
+
+def detail_view():
+    log = en.read_log()
+    log = log[(log.rule == en.RULE_VERSION) & (log.primary == "Yes")]
+    if log.empty:
+        st.info("No signals saved yet.")
+        return
+    day = st.selectbox("Day", sorted(log.date.astype(str).unique(), reverse=True))
+    today = log[log.date.astype(str) == day].sort_values("cross_time", ascending=False)
+    names = {f"{r.symbol} {r.strike:g} {r.side} ({r.cross_time})": r for r in today.itertuples()}
+    r = names[st.selectbox("Stock", list(names), key=f"stock_{day}")]
+    p = daily_log.read_profile(day, r.security_id)
+    if p is None:
+        try:
+            with st.spinner("Loading candles from Dhan..."):
+                cid, token, _ = login()
+                p = scanner(cid, token).detail(dict(
+                    symbol=r.symbol, security_id=str(r.security_id), lot=r.lot,
+                    date=day, cross_time=r.cross_time))
+        except en.DhanError as e:
+            st.warning(f"This day is not saved in the app, so it must come from Dhan. {e}")
+            return
+    if p.empty:
+        st.info("The 100% candle has not closed yet.")
+        return
+    st.caption(f"Entry {r.entry} · {r.status} · exit {r.exit} at {r.exit_time}. Vol x and OI Δx = "
+               "times the average of the 20 candles before. Labels compare with the previous candle.")
+    view = p.rename(columns=DETAIL)
+    st.markdown("**Volume (lots)**")
+    st.bar_chart(view, x="Candle", y="Volume lots", height=200)
+    st.markdown("**Option OI change (lots)**: above zero = added, below = closed")
+    st.bar_chart(view, x="Candle", y="OI change", height=200)
+    labels = ["Option", "Future build-up"]
+    nums = [c for c in view.columns if c not in labels + ["Candle"]]
+    view[nums] = view[nums].apply(pd.to_numeric, errors="coerce")
+    view[labels] = view[labels].astype(object).where(view[labels].notna(), "-")
+    st.dataframe(view.style.map(colour, subset=labels).format(precision=1, na_rep="-", subset=nums),
+                 hide_index=True)
 
 
 def pnl_view(session):
     t = en.trades(en.read_log())
-    done, slow, cs = en.totals(t), en.totals(t, "pnl_delayed"), en.totals(t, "pnl_candle")
+    done = en.totals(t)
     live = t[(t.status == "OPEN") & (t.date == session)]
     stale = t[(t.status == "OPEN") & (t.date != session)]
-    a, e, b, c, d = st.columns(5)
-    a.metric(f"P&L, {en.STOP_PCT:g}% stop", f"Rs {done['pnl']:,.0f}")
-    e.metric("P&L, candle-low stop", f"Rs {cs['pnl']:,.0f}",
-             f"{cs['trades']} trades, {cs['win']:.0f}% wins", delta_color="off")
+    a, b = st.columns(2)
+    a.metric("Closed P&L, main rule", f"Rs {done['pnl']:,.0f}",
+             f"{done['trades']} trades, {done['win']:.0f}% wins", delta_color="off")
     b.metric("Open P&L now", f"Rs {live.pnl.sum():,.0f}", f"{len(live)} open", delta_color="off")
-    c.metric("Closed trades", done["trades"], f"{done['win']:.0f}% wins", delta_color="off")
-    d.metric("If bought 5 min later", f"Rs {slow['pnl']:,.0f}", f"{slow['trades']} trades", delta_color="off")
+    st.markdown("**All rules compared**")
+    st.dataframe(en.compare(t), hide_index=True)
     st.caption(f"1 lot per trade, after {en.COST_PCT:g}% assumed cost. One trade per stock and side "
-               "per day, Tradable = Yes only. If one minute touches both stop and target, "
-               "it counts as a stop. Candle-low stop = low of the 5-minute candle that reached +100%.")
+               "per day, Tradable = Yes only. Candle-low stop = low of the 5-minute candle that reached +100%. "
+               "Buy after close = wait for a 5-minute candle to close above +100%. "
+               "EMA21 stop = sell after a 5-minute candle closes below the option's EMA21; it moves up "
+               "with the price. Risk at entry = how far EMA21 was below the buying price.")
     if len(stale):
         st.warning(f"{len(stale)} older trades were never closed in the log, so they are left out. "
                    "Run run_log.py after 3:45 pm each day.")
@@ -139,6 +194,12 @@ def pnl_view(session):
         st.markdown("**P&L by stock**")
         st.dataframe(stock.rename(columns={"symbol": "Symbol"}).sort_values("P&L", ascending=False),
                      hide_index=True)
+        setup = en.by_setup(t)
+        if len(setup):
+            st.markdown("**P&L by build-up**")
+            st.caption("Stock futures price and OI against yesterday, when the 100% candle closed. "
+                       "Do not judge a group with fewer than about 30 trades.")
+            st.dataframe(setup, hide_index=True)
         st.markdown("**P&L by day**")
         st.dataframe(en.by_group(t, ["date"]).rename(columns={"date": "Date"}).iloc[::-1], hide_index=True)
     if len(live):
@@ -187,7 +248,8 @@ def show(res):
     if latest:
         st.success("Latest to reach 100%: " + ", ".join(
             f"{r['symbol']} {r['strike']:g} {r['side']} ({r['cross_time']:%H:%M} candle)" for r in latest))
-    ce, pe, pnl_tab, near, log_tab = st.tabs(["CE · 100%+", "PE · 100%+", "P&L", "Approaching", "Paper log"])
+    ce, pe, det, pnl_tab, near, log_tab = st.tabs(
+        ["CE · 100%+", "PE · 100%+", "5-min detail", "P&L", "Approaching", "Paper log"])
     with ce:
         table(res["rows"], "CE")
     with pe:
@@ -210,6 +272,9 @@ def show(res):
         view = view.iloc[::-1].astype(object)
         st.dataframe(view.where(view.notna(), "-").astype(str), hide_index=True)
         st.download_button("Download paper_trades.csv", log.to_csv(index=False), "paper_trades.csv")
+
+    with det:  # last, so a slow or failed fetch cannot hold up the other tabs
+        detail_view()
 
 
 body()

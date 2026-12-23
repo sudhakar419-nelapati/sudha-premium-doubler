@@ -20,19 +20,20 @@ MASTER_URL = "https://images.dhan.co/api-data/api-scrip-master-detailed.csv"
 
 # ---- Paper-test rules. Do not change these during a test; if you must,
 # change RULE_VERSION too so old and new rows are never mixed. ----
-RULE_VERSION = "v3"
+RULE_VERSION = "v4"
 THRESHOLD = 100.0        # % gain over yesterday's last 5m candle close
 STRIKE_BAND = 0.10       # strikes within 10% of the stock price
 MIN_BASE = 2.0           # ignore options that closed below Rs 2 yesterday
 MIN_ENTRY = 5.0          # Tradable: entry premium at least Rs 5
 MIN_CROSS_LOTS = 10      # Tradable: lots traded in the crossing candle
 TARGET_PCT = 50.0        # sell when the option is this % above the entry price
-STOP_PCT = 10.0          # stop loss, % below the entry price
+EMA_LEN = 21             # stop: a 5-minute candle closing below the option's EMA21
 MAX_FILL_DELAY = 10      # minutes; for the "5 min later" comparison only
 LAST_ENTRY = time(14, 30)
 DAY_EXIT = time(15, 10)  # target not hit: sell at the close of the 15:10 candle
 COST_PCT = 2.0           # assumed round-trip cost, % of entry premium
 # -------------------------------------------------------------------
+MIN_OI_CHG = 0.5         # OI change below this % is called Neutral (label only)
 NEAR_PCT = 50.0          # "Approaching" tab, display only
 MAX_CANDIDATES = 200
 SESSION_START, SESSION_DONE = time(9, 15), time(15, 45)
@@ -42,7 +43,11 @@ LOG_COLS = ["rule", "date", "symbol", "side", "strike", "expiry", "security_id",
             "primary", "tradable", "why_not", "base", "cross_time", "cross_lots",
             "lot", "entry", "stop", "target", "status", "exit_time", "exit", "ret",
             "unclear", "capital", "pnl", "pnl_delayed",
-            "candle_stop", "candle_status", "candle_exit", "pnl_candle"]
+            "candle_stop", "candle_status", "candle_exit", "pnl_candle",
+            "close_time", "close_entry", "close_status", "close_exit", "pnl_close",
+            "buildup_before", "buildup", "fut_price_chg", "fut_oi_chg",
+            "opt_buildup", "opt_oi_chg", "fut_oi_x", "opt_oi_x",
+            "ema_gap"]
 
 
 def now_ist():
@@ -98,7 +103,7 @@ class Dhan:
 
     def candles(self, sid, segment, instrument, start, end, interval="5"):
         body = {"securityId": str(sid), "exchangeSegment": segment,
-                "instrument": instrument, "interval": interval, "oi": instrument == "OPTSTK",
+                "instrument": instrument, "interval": interval, "oi": instrument in ("OPTSTK", "FUTSTK"),
                 "fromDate": f"{start} 09:15:00", "toDate": f"{end} 15:45:00"}
         return to_frame(self._post("candle", "/charts/intraday", body))
 
@@ -125,7 +130,7 @@ def parse_master(text_or_buf):
         parts = []
         for ch in pd.read_csv(buf, usecols=need, dtype=str, chunksize=100_000):
             parts.append(ch[(ch.EXCH_ID == "NSE") & (
-                (ch.INSTRUMENT == "OPTSTK") | ((ch.INSTRUMENT == "EQUITY") & (ch.SERIES == "EQ")))])
+                ch.INSTRUMENT.isin(["OPTSTK", "FUTSTK"]) | ((ch.INSTRUMENT == "EQUITY") & (ch.SERIES == "EQ")))])
     except ValueError as e:
         raise DhanError(f"Dhan's instrument file has changed its columns: {e}")
     m = pd.concat(parts)
@@ -136,7 +141,11 @@ def parse_master(text_or_buf):
         "strike": o.STRIKE_PRICE.astype(float), "side": o.OPTION_TYPE,
         "lot": o.LOT_SIZE.astype(float)}).reset_index(drop=True)
     e = m[m.INSTRUMENT == "EQUITY"].drop_duplicates("UNDERLYING_SYMBOL")
-    return opts, dict(zip(e.UNDERLYING_SYMBOL, e.SECURITY_ID))
+    f = m[m.INSTRUMENT == "FUTSTK"].assign(x=lambda d: pd.to_datetime(d.SM_EXPIRY_DATE).dt.date)
+    futs = {}
+    for r in f.sort_values("x").itertuples():
+        futs.setdefault(r.UNDERLYING_SYMBOL, []).append((r.x, r.SECURITY_ID))
+    return opts, dict(zip(e.UNDERLYING_SYMBOL, e.SECURITY_ID)), futs
 
 
 def load_master():
@@ -155,80 +164,134 @@ def tv_link(symbol, expiry, side, strike):
             f"{expiry:%y%m%d}{side[0]}{k}&interval=5")
 
 
-def run_trade(m, start, entry, level, lot, session, now, stop=None, stop_from=None):
-    """One lot bought at `entry` in the 1-minute candle starting at `start`.
-    Sold at the stop, the target, or the close of the 15:10 candle. When one
-    minute touches both stop and target, the stop is counted (worst case).
-    Default stop is STOP_PCT below entry, active at once. A given `stop` is
-    active from `stop_from`."""
+def fixed_stop_trade(m, start, entry, lot, session, now, stop, stop_from):
+    """Candle-low comparison. Stop is a fixed price, active from `stop_from`.
+    If one minute touches both stop and target, the stop is counted."""
     end = datetime.combine(session, DAY_EXIT) + timedelta(minutes=5)
     held = m[(m.t >= start) & (m.t < end)]
     target = entry * (1 + TARGET_PCT / 100)
-    if stop is None:
-        stop = entry * (1 - STOP_PCT / 100)
-    status = when = price = None
-    unclear = "No"
+    status = price = None
     for c in held.itertuples():
-        up = c.high >= target
-        down = c.low <= stop and (stop_from is None or c.t >= stop_from)
-        if c.t == start and c.open < level:
-            # Bought partway through this minute, so its low may be from before.
-            if down:
-                unclear = "Yes"
-                down = c.open > stop or c.close <= stop
-        elif c.open >= target:
-            status, when, price = "TARGET", c.t, c.open
+        if c.t > start and c.open >= target:
+            status, price = "TARGET", c.open
+        elif c.t >= stop_from and c.low <= stop:
+            status, price = "STOP", min(stop, c.open)
+        elif c.high >= target:
+            status, price = "TARGET", target
+        if status:
             break
-        if up and down:
-            unclear = "Yes"
-        if down:
-            first = c.t == start
-            status, when, price = "STOP", c.t, stop if first else min(stop, c.open)
-            break
-        if up:
-            status, when, price = "TARGET", c.t, target
+    if status is None:
+        status, price = ("DAY EXIT" if now >= end else "OPEN"), held.close.iloc[-1]
+    return dict(status=status, exit=round(float(price), 2), pnl=rupees(price, entry, lot))
+
+
+def rupees(price, entry, lot):
+    return round((float(price) - entry) * lot - entry * lot * COST_PCT / 100)
+
+
+def ema_trade(m, five, start, entry, lot, session, now):
+    """Main rule. One lot bought at `entry` in the 1-minute candle at `start`.
+    Sold at the target, or at the next minute's open after a 5-minute candle
+    closes below EMA21, else at the close of the 15:10 candle. EMA21 is of the
+    option's own 5-minute closes, so the stop rises with the price."""
+    five_min = timedelta(minutes=5)
+    f = five[five.t + five_min <= now].sort_values("t").reset_index(drop=True)
+    known = f.t + five_min <= start  # candles already closed when bought
+    if known.sum() < EMA_LEN:
+        return None
+    ema = f.close.ewm(span=EMA_LEN, adjust=False).mean()
+    after = f[~known & (f.t.dt.date == session)]
+    under = after[after.close < ema[after.index]]
+    sell = under.t.iloc[0] + five_min if len(under) else None
+    end = datetime.combine(session, DAY_EXIT) + five_min
+    held = m[(m.t >= start) & (m.t < end)]
+    target = entry * (1 + TARGET_PCT / 100)
+    status = when = price = None
+    for c in held.itertuples():
+        if c.t > start and c.open >= target:
+            status, price = "TARGET", c.open
+        elif sell is not None and c.t >= sell:
+            status, price = "STOP", c.open
+        elif c.high >= target:
+            status, price = "TARGET", target
+        if status:
+            when = c.t
             break
     if status is None:
         price = held.close.iloc[-1]
         status, when = ("DAY EXIT", held.t.iloc[-1]) if now >= end else ("OPEN", None)
     price = float(price)
-    return dict(status=status, exit_time=when, exit=round(price, 2), stop=round(stop, 2),
-                target=round(target, 2), ret=round((price / entry - 1) * 100, 1),
-                unclear=unclear, capital=round(entry * lot),
-                pnl=round((price - entry) * lot - entry * lot * COST_PCT / 100))
+    upto = f.t + five_min <= (when if when is not None else now)
+    return dict(status=status, exit_time=when, exit=round(price, 2), target=round(target, 2),
+                stop=round(float(ema[upto].iloc[-1]), 2),  # EMA21 now, or at the exit
+                ema_gap=round((ema[known].iloc[-1] / entry - 1) * 100, 1),
+                ret=round((price / entry - 1) * 100, 1), unclear="No",
+                capital=round(entry * lot), pnl=rupees(price, entry, lot))
 
 
 NO_TRADE = dict(entry=None, stop=None, target=None, exit_time=None, exit=None, ret=None,
                 unclear=None, capital=None, pnl=None, pnl_delayed=None,
-                candle_stop=None, candle_status=None, candle_exit=None, pnl_candle=None)
+                candle_stop=None, candle_status=None, candle_exit=None, pnl_candle=None,
+                close_time=None, close_entry=None, close_status=None, close_exit=None,
+                pnl_close=None, ema_gap=None)
 
 
-def paper_trade(r, m, session, now):
-    """Add the paper trade to a signal, using its 1-minute candles."""
+def close_entry_trade(m, five, level, lot, session, now):
+    """Comparison only: wait for a 5-minute candle to CLOSE at or above +100%,
+    then buy at the next minute's open. Same EMA21 stop, target and day exit."""
+    out = dict(close_time=None, close_entry=None, close_exit=None, pnl_close=None)
+    closes = m.groupby(m.t.dt.floor("5min")).close.last()
+    for t, close in closes.items():
+        end = t + timedelta(minutes=5)
+        if t.time() > LAST_ENTRY or now < end:
+            break
+        if close < level:
+            continue
+        out["close_time"] = t
+        later = m[m.t >= end]
+        if len(later) and later.t.iloc[0] - end <= timedelta(minutes=5):
+            n = later.iloc[0]
+            v = ema_trade(m, five, n.t, float(n.open), lot, session, now)
+            return dict(out, close_entry=round(float(n.open), 2), close_status=v["status"],
+                        close_exit=v["exit"], pnl_close=v["pnl"])
+        gone = now > end + timedelta(minutes=6)
+        return dict(out, close_status="NO ENTRY" if gone else "WAITING")
+    last = datetime.combine(session, LAST_ENTRY) + timedelta(minutes=5)
+    return dict(out, close_status="NO ENTRY" if now >= last else "WAITING")
+
+
+def paper_trade(r, m, five, session, now):
+    """Add the paper trade to a signal: 1-minute candles `m` for fills, and
+    5-minute candles `five` for EMA21."""
     level = r["base"] * (1 + THRESHOLD / 100)
     m = m[(m.t.dt.date == session) & (m.t >= r["cross_time"])]
     hit = m[m.high >= level]
     if hit.empty:
         r.update(NO_TRADE, status="NO DATA")
         return
-    c = hit.iloc[0]
+    c, lot = hit.iloc[0], r["lot"]
     # Bought at the +100% price, or at the open if it opened above that.
     entry = float(max(level, c.open))
-    r["entry"] = round(entry, 2)
-    r.update(run_trade(m, c.t, entry, level, lot=r["lot"], session=session, now=now))
-    # Same trade, but the stop is the low of the 5-minute candle that reached
-    # +100%. That low is only known, and so only active, once the candle closes.
+    main = ema_trade(m, five, c.t, entry, lot, session, now)
+    if main is None:  # no stop can be worked out, so no trade
+        r.update(NO_TRADE, status="NO EMA", tradable="No",
+                 why_not=", ".join(filter(None, [r["why_not"], "too few candles for EMA21"])))
+        return
+    r.update(main, entry=round(entry, 2))
+    # Comparison: stop at the low of the 5-minute candle that reached +100%,
+    # known, and so active, only once that candle closes.
     closes = r["cross_time"] + timedelta(minutes=5)
     low = float(m[m.t < closes].low.min())
-    v = run_trade(m, c.t, entry, level, r["lot"], session, now, stop=low, stop_from=closes)
+    v = fixed_stop_trade(m, c.t, entry, lot, session, now, low, closes)
     r.update(candle_stop=round(low, 2), candle_status=v["status"],
              candle_exit=v["exit"], pnl_candle=v["pnl"])
+    r.update(close_entry_trade(m, five, level, lot, session, now))
     if entry < MIN_ENTRY:
         r["tradable"], r["why_not"] = "No", ", ".join(filter(None, [r["why_not"], "premium too low"]))
     later = m[m.t >= c.t + timedelta(minutes=5)]
     if len(later) and later.t.iloc[0] - c.t <= timedelta(minutes=MAX_FILL_DELAY):
         n = later.iloc[0]
-        r["pnl_delayed"] = run_trade(m, n.t, float(n.open), 0, r["lot"], session, now)["pnl"]
+        r["pnl_delayed"] = ema_trade(m, five, n.t, float(n.open), lot, session, now)["pnl"]
 
 
 def evaluate(df, session, prev_session, lot, now):
@@ -259,6 +322,133 @@ def evaluate(df, session, prev_session, lot, now):
     r["tradable"] = "No" if why else ("Yes" if done else "Wait")
     r["why_not"] = ", ".join(why)
     return r
+
+
+def buildup_name(price_chg, oi_chg):
+    """Standard reading of price and OI change since yesterday's last candle."""
+    if price_chg is None or oi_chg is None:
+        return None
+    if abs(oi_chg) < MIN_OI_CHG or price_chg == 0:
+        return "Neutral"
+    if price_chg > 0:
+        return "Long build-up" if oi_chg > 0 else "Short covering"
+    return "Short build-up" if oi_chg > 0 else "Long unwinding"
+
+
+def change_at(frames, session, prev, t, include):
+    """(price %, OI %) from yesterday's last candle to the candle at t, or to
+    the one before it if include is False. Price is from the first frame. OI is
+    summed over all, so positions rolled to next month do not look like exits."""
+    old = new = 0.0
+    price = None
+    for i, df in enumerate(frames):
+        y = df[(df.t.dt.date == prev) & (df.oi > 0)]
+        d = df[(df.t.dt.date == session) & ((df.t <= t) if include else (df.t < t))]
+        d = d[d.oi > 0]
+        if i == 0:
+            if y.empty or d.empty:
+                return None, None
+            price = (d.close.iloc[-1] / y.close.iloc[-1] - 1) * 100
+        elif y.empty:
+            continue
+        old += y.oi.iloc[-1]
+        new += d.oi.iloc[-1] if len(d) else y.oi.iloc[-1]
+    return round(price, 2), round((new / old - 1) * 100, 2)
+
+
+def oi_delta_x(frames, t):
+    """OI change in the candle at t, divided by the average size of the 5-minute
+    OI change over the 20 candles before it. +3 = OI added at 3x the usual pace,
+    -3 = OI removed at 3x the usual pace."""
+    step = oi_total(frames).diff().dropna()
+    usual = step[step.index < t].tail(20).abs()
+    if t not in step.index or len(usual) < 10 or usual.mean() == 0:
+        return None
+    return round(float(step[t] / usual.mean()), 1)
+
+
+def oi_total(frames):
+    """OI summed over contracts at each candle, carrying the last value forward."""
+    parts = [d[d.oi > 0].drop_duplicates("t").set_index("t").oi for d in frames if "oi" in d]
+    parts = [p for p in parts if len(p)]
+    if not parts:
+        return pd.Series(dtype=float, index=pd.DatetimeIndex([]))
+    return pd.concat(parts, axis=1).sort_index().ffill().dropna().sum(axis=1)
+
+
+def times_usual(x):
+    """Each value against the average size of the 20 before it."""
+    usual = x.abs().shift(1).rolling(20, min_periods=10).mean()
+    return (x / usual.where(usual > 0)).round(1)
+
+
+def profile(option, futures, t, lot, now):
+    """One row per finished 5-minute candle from the 100% candle to the close.
+    Labels compare each candle with the one before it, not with yesterday."""
+    o = option.drop_duplicates("t").set_index("t")
+    out = pd.DataFrame({"price": o.close, "price_chg": (o.close.pct_change() * 100).round(1),
+                        "volume": (o.volume / lot).round(1), "volume_x": times_usual(o.volume)})
+    oi = oi_total([option]).reindex(o.index).ffill()
+    out["oi"], out["oi_chg"] = (oi / lot).round(1), (oi.diff() / lot).round(1)
+    out["oi_x"] = times_usual(oi.diff())
+    names = ["fut_price", "fut_chg", "fut_oi_chg", "fut_oi_x", "fut_label"]
+    out[names] = None
+    if futures and len(futures[0]):
+        f = futures[0].drop_duplicates("t").set_index("t").close
+        step = oi_total(futures).diff()
+        out["fut_price"] = f.reindex(o.index)
+        out["fut_chg"] = (f.pct_change() * 100).round(2).reindex(o.index)
+        out["fut_oi_chg"] = (step / lot).round(1).reindex(o.index)
+        out["fut_oi_x"] = times_usual(step).reindex(o.index)
+        out["fut_label"] = [candle_label(p, q) for p, q in zip(out.fut_chg, out.fut_oi_chg)]
+    out.insert(7, "label", [candle_label(p, q) for p, q in zip(out.price_chg, out.oi_chg)])
+    keep = (out.index >= t) & (out.index.date == t.date()) & (out.index + timedelta(minutes=5) <= now)
+    out = out[keep]
+    out.insert(0, "time", [f"{x:%H:%M}" for x in out.index])
+    return out.reset_index(drop=True)
+
+
+def candle_label(price_chg, oi_chg):
+    if pd.isna(price_chg) or pd.isna(oi_chg):
+        return None
+    if price_chg == 0 or oi_chg == 0:
+        return "Neutral"
+    if price_chg > 0:
+        return "Long build-up" if oi_chg > 0 else "Short covering"
+    return "Short build-up" if oi_chg > 0 else "Long unwinding"
+
+
+def fetch_profile(dhan, futs, r, now):
+    """r needs symbol, security_id, lot, date and cross_time ('HH:MM')."""
+    t = datetime.fromisoformat(f"{r['date']} {r['cross_time']}")
+    day, start = t.date(), t.date() - timedelta(days=8)
+    option = dhan.candles(r["security_id"], "NSE_FNO", "OPTSTK", start, day)
+    if option.empty:
+        raise DhanError("Dhan has no candles for this option now.")
+    live = [sid for x, sid in futs if x >= day][:2]
+    futures = [dhan.candles(sid, "NSE_FNO", "FUTSTK", start, day) for sid in live]
+    return profile(option, futures, t, float(r["lot"]), now)
+
+
+def buildup(dhan, futs, option, session, prev, t):
+    """Build-up fields for one signal. Uses the two nearest futures months."""
+    live = [sid for x, sid in futs if x >= session][:2]
+    frames = [dhan.candles(sid, "NSE_FNO", "FUTSTK", prev, session) for sid in live]
+    out = dict(NO_BUILDUP)
+    if frames:
+        out["buildup_before"] = buildup_name(*change_at(frames, session, prev, t, False))
+        p, o = change_at(frames, session, prev, t, True)
+        out.update(fut_price_chg=p, fut_oi_chg=o, buildup=buildup_name(p, o),
+                   fut_oi_x=oi_delta_x(frames, t))
+    if "oi" not in option:
+        return out
+    p, o = change_at([option], session, prev, t, True)
+    out.update(opt_oi_chg=o, opt_buildup=buildup_name(p, o), opt_oi_x=oi_delta_x([option], t))
+    return out
+
+
+NO_BUILDUP = dict.fromkeys(["buildup_before", "buildup", "fut_price_chg", "fut_oi_chg",
+                            "opt_buildup", "opt_oi_chg", "fut_oi_x", "opt_oi_x"])
 
 
 def pick_primary(rows):
@@ -332,11 +522,28 @@ class Scanner:
             self.scanned = self.clock()
             return self.result
 
-    def _scan(self, now):
+    def _need_master(self, now):
         if self.master_day != now.date():
             self.master, self.cache = self.load(), {}
             self.master_day = now.date()
-        opts, eq = self.master
+
+    def detail(self, r):
+        """5-minute profile of one signal, fetched at most once per candle."""
+        with self.lock:
+            now = self.clock()
+            self._need_master(now)
+            old = str(r["date"]) != str(now.date()) or now.time() >= SESSION_DONE
+            key = ("profile", str(r["security_id"]), str(r["date"]))
+            bucket = "final" if old else (now.hour, now.minute // 5)
+            hit = self.cache.get(key)
+            if hit is None or hit[0] != bucket:
+                hit = (bucket, fetch_profile(self.dhan, self.master[2].get(r["symbol"], []), r, now))
+                self.cache[key] = hit
+            return hit[1]
+
+    def _scan(self, now):
+        self._need_master(now)
+        opts, eq, _ = self.master
         session, prev = self.sessions(now)
         opts = opts[opts.expiry >= session]
         # nearest expiry of each stock
@@ -409,7 +616,8 @@ class Scanner:
                     old.close.iloc[-1] * (1 + THRESHOLD / 100)
             if stale:
                 try:
-                    df = self.dhan.candles(o.sid, "NSE_FNO", "OPTSTK", prev, session)
+                    df = self.dhan.candles(o.sid, "NSE_FNO", "OPTSTK",
+                                           min(prev, session - timedelta(days=8)), session)
                 except DhanError as e:
                     if "login" in str(e):
                         raise
@@ -449,11 +657,30 @@ class Scanner:
             if m.empty:
                 r["status"] = "NO DATA"
             else:
-                paper_trade(r, m, session, now)
+                paper_trade(r, m, self.cache[r["security_id"]][1], session, now)
             if r["status"] == "NO DATA":
                 failed += 1
             elif final:  # finished day: no need to ask again
                 self.cache[key] = ((session, r["cross_time"]), m)
+        for r in rows:
+            r.update(NO_BUILDUP)
+            # Read once, when the 100% candle has closed; then kept.
+            if r["primary"] != "Yes" or now < r["cross_time"] + timedelta(minutes=5):
+                continue
+            key = ("buildup", r["security_id"], r["cross_time"])
+            if key not in self.cache:
+                try:
+                    got = buildup(self.dhan, self.master[2].get(r["symbol"], []),
+                                  self.cache[r["security_id"]][1], session, prev, r["cross_time"])
+                except DhanError as e:
+                    if "login" in str(e):
+                        raise
+                    continue  # stays blank, tried again on the next scan
+                if got["buildup"] is None and now < r["cross_time"] + timedelta(minutes=15):
+                    r.update(got)
+                    continue
+                self.cache[key] = got
+            r.update(self.cache[key])
         rows.sort(key=lambda r: (r["cross_time"], r["gain"]), reverse=True)  # newest first
         near.sort(key=lambda r: -r["gain"])
         return dict(session=session, prev=prev, at=now, rows=rows, near=near,
@@ -475,7 +702,7 @@ def save_log(rows, path=LOG_FILE):
         rec = {}
         for c in LOG_COLS:
             v = r.get(c)
-            if c in ("cross_time", "exit_time") and v is not None:
+            if c in ("cross_time", "exit_time", "close_time") and v is not None:
                 v = f"{v:%H:%M}"
             if c == "cross_lots":
                 v = round(v, 1)
@@ -483,7 +710,7 @@ def save_log(rows, path=LOG_FILE):
         old[(r["rule"], r["date"], str(r["security_id"]))] = rec
     tmp = path + ".tmp"
     with open(tmp, "w", newline="") as f:
-        w = csv.DictWriter(f, LOG_COLS)
+        w = csv.DictWriter(f, LOG_COLS, extrasaction="ignore")
         w.writeheader()
         w.writerows(sorted(old.values(), key=lambda r: (r["date"], str(r["cross_time"]), r["symbol"])))
     os.replace(tmp, path)
@@ -520,16 +747,43 @@ def read_log(path=LOG_FILE):
 def trades(log):
     """The paper trades that count: one per stock and side per day, tradable."""
     t = log[(log.rule == RULE_VERSION) & (log.primary == "Yes") & (log.tradable == "Yes")].copy()
-    for c in ("pnl", "pnl_delayed", "pnl_candle", "capital", "ret"):
+    for c in ("pnl", "pnl_delayed", "pnl_candle", "pnl_close", "capital", "ret"):
         t[c] = pd.to_numeric(t[c], errors="coerce")
     return t
 
 
+STATUS = {"pnl_candle": "candle_status", "pnl_close": "close_status"}
+
+
 def totals(t, col="pnl"):
-    status = t.candle_status if col == "pnl_candle" else t.status
+    status = t[STATUS.get(col, "status")]
     v = t[status != "OPEN"][col].dropna()
     return dict(trades=len(v), pnl=float(v.sum()),
                 win=float((v > 0).mean() * 100) if len(v) else 0.0)
+
+
+RULES = [("EMA21 stop (main rule)", "pnl"), ("Candle-low stop", "pnl_candle"),
+         ("Buy after candle close", "pnl_close"),
+         ("Bought 5 min later", "pnl_delayed")]
+
+
+def compare(t):
+    """All rules side by side, on trades that have finished under each rule."""
+    out = []
+    for name, col in RULES:
+        v = totals(t, col)
+        status = t[STATUS.get(col, "status")]
+        x = t[status != "OPEN"][col].dropna()
+        out.append({"Rule": name, "Trades": v["trades"], "Win %": round(v["win"]),
+                    "P&L Rs": round(v["pnl"]), "Worst trade Rs": x.min() if len(x) else None})
+    return pd.DataFrame(out)
+
+
+def by_setup(t):
+    """P&L by option side and futures build-up at the signal."""
+    t = t[t.buildup.notna()]
+    g = by_group(t.assign(setup=t.side + " · " + t.buildup.astype(str)), ["setup"])
+    return g if g.empty else g.rename(columns={"setup": "Setup"}).sort_values("Trades", ascending=False)
 
 
 def by_group(t, keys):
@@ -543,6 +797,8 @@ def by_group(t, keys):
                         "Capital": g.capital.sum(), "P&L": g.pnl.sum()}).reset_index()
     done = c[c.candle_status != "OPEN"]
     out["P&L candle SL"] = out[keys[0]].map(done.groupby(keys[0]).pnl_candle.sum())
+    done = c[c.close_status != "OPEN"]
+    out["P&L after close"] = out[keys[0]].map(done.groupby(keys[0]).pnl_close.sum(min_count=1))
     out["P&L %"] = (out["P&L"] / out["Capital"] * 100).round(1)
     return out
 

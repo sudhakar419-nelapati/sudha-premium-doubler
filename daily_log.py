@@ -3,9 +3,11 @@
 logs/YYYY-MM-DD_signals.csv  one row per paper signal
 logs/YYYY-MM-DD_candles.csv  1-minute option candles of those signals, so any
                              other stop, target or entry can be replayed later
+logs/YYYY-MM-DD_profile.csv  5-minute volume and OI from the 100% candle onwards
 Column prefixes say when a value was known:
   before_  before the signal candle began   -> usable as an entry filter
   sig_     when the signal candle closed    -> usable only for a later entry
+  buildup_before is a before_ value; the other build-up columns are sig_ values
   after_   what happened afterwards         -> results, never a filter"""
 import os
 from datetime import timedelta
@@ -17,7 +19,10 @@ import engine as en
 LOG_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "logs")
 TRADE = ["rule", "date", "symbol", "side", "strike", "expiry", "security_id", "tradable",
          "why_not", "base", "cross_time", "lot", "status", "entry", "exit", "exit_time",
-         "ret", "pnl", "pnl_delayed", "candle_stop", "candle_status", "pnl_candle", "unclear"]
+         "ret", "pnl", "pnl_delayed", "candle_stop", "candle_status", "pnl_candle", "close_time",
+         "close_entry", "close_status", "pnl_close", "unclear",
+         "buildup_before", "buildup", "fut_price_chg", "fut_oi_chg", "opt_buildup", "opt_oi_chg",
+         "fut_oi_x", "opt_oi_x", "ema_gap"]
 BEFORE = ["days_to_expiry", "other_signals", "stock_price", "otm_pct", "option_gap_pct",
           "option_lots", "option_lots_per_candle", "option_vol_vs_yday", "option_turnover_rs",
           "oi", "oi_change_pct", "stock_gap_pct", "stock_move_pct", "stock_vol_ratio",
@@ -99,6 +104,45 @@ def features(r, five, one, stock, nifty, res):
     return f
 
 
+def save_profiles(dhan, futs, signals, day, folder=None):
+    """logs/<day>_profile.csv: 5-minute volume and OI of each signal. Signals
+    that could not be fetched keep any rows saved earlier."""
+    folder = folder or LOG_DIR
+    os.makedirs(folder, exist_ok=True)
+    path, problems, parts = os.path.join(folder, f"{day}_profile.csv"), [], []
+    old = pd.read_csv(path, dtype={"security_id": str}) if os.path.exists(path) else None
+    for r in signals:
+        sid = str(r["security_id"])
+        try:
+            p = en.fetch_profile(dhan, futs.get(r["symbol"], []), r, en.now_ist())
+            if p.empty:
+                raise en.DhanError("no candles")
+        except en.DhanError as e:
+            if "login" in str(e):
+                raise
+            problems.append(f"{r['symbol']} {r['side']} 5-minute detail: {e}")
+            if old is not None:
+                parts.append(old[old.security_id == sid])
+            continue
+        for i, k in enumerate(("symbol", "side", "strike")):
+            p.insert(i, k, r[k])
+        p.insert(0, "security_id", sid)
+        parts.append(p)
+    parts = [p for p in parts if len(p)]
+    if parts:
+        write(pd.concat(parts), path)
+    return len(parts), problems
+
+
+def read_profile(day, sid, folder=None):
+    path = os.path.join(folder or LOG_DIR, f"{day}_profile.csv")
+    if not os.path.exists(path):
+        return None
+    p = pd.read_csv(path, dtype={"security_id": str})
+    p = p[p.security_id == str(sid)].drop(columns=["security_id", "symbol", "side", "strike"])
+    return p.reset_index(drop=True) if len(p) else None
+
+
 def write(df, path):
     df.to_csv(path + ".tmp", index=False)
     os.replace(path + ".tmp", path)
@@ -135,7 +179,7 @@ def save_day(scanner, res, folder=None):
         if one is None and r["status"] == "NO DATA":
             problems.append(f"{s} {r['side']}: no 1-minute data")
         rec = {k: r.get(k) for k in TRADE}
-        for k in ("cross_time", "exit_time"):
+        for k in ("cross_time", "exit_time", "close_time"):
             rec[k] = f"{rec[k]:%H:%M}" if rec[k] is not None else None
         rec.update(features(r, five, one, stocks[s], nifty, res))
         out.append(rec)
@@ -148,4 +192,7 @@ def save_day(scanner, res, folder=None):
           os.path.join(folder, f"{session}_signals.csv"))
     if raw:
         write(pd.concat(raw), os.path.join(folder, f"{session}_candles.csv"))
+    sig = [dict(r, date=str(session), cross_time=f"{r['cross_time']:%H:%M}")
+           for r in res["rows"] if r["primary"] == "Yes"]
+    problems += save_profiles(scanner.dhan, scanner.master[2], sig, session, folder)[1]
     return len(out), problems
