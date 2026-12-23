@@ -7,7 +7,7 @@ from datetime import date, datetime, time, timedelta
 import pandas as pd
 
 import engine as en
-from daily_log import LOG_DIR, save_profiles
+from daily_log import LOG_DIR, save_profiles, save_raw
 
 def save(log, path):
     shutil.copy(path, path + ".bak")
@@ -110,7 +110,8 @@ if __name__ == "__main__":
         for x in bad:
             print("  Skipped", x)
         print("Build-up:")
-        futs = en.load_master()[2]
+        master = en.load_master()
+        futs = master[2]
         k, bad = backfill_buildup(dhan, futs, en.now_ist().date())
         print(f"Filled {k} signals.")
         for x in bad:
@@ -125,6 +126,15 @@ if __name__ == "__main__":
                 print(f"5-minute detail for {day}: {k} signals saved")
                 for x in bad:
                     print("  Skipped", x)
+            if not os.path.exists(os.path.join(LOG_DIR, f"{day}_raw.csv.gz")):
+                if en.time(9, 0) <= en.now_ist().time() < en.time(15, 45) and en.now_ist().weekday() < 5:
+                    print(f"OI and volume for {day}: skipped during market hours, run again after 3:45")
+                    continue
+                print(f"Saving OI and volume of all F&O stocks for {day}, about 5 minutes...")
+                every = en.read_log()
+                every = every[(every.rule == en.RULE_VERSION) & (every.date.astype(str) == str(day))]
+                k, bad = save_raw(dhan, master, every.to_dict("records"), date.fromisoformat(str(day)))
+                print(f"Saved {k} instruments, {len(bad)} could not be fetched")
     except en.DhanError as e:
         print(f"  Not filled: {e}")
     t = en.trades(en.read_log())

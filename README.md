@@ -52,6 +52,12 @@ loading anything, so a public link does not expose it or use your Dhan quota.
 - `sig_` columns were known when that candle closed: usable only for a later entry.
 - `after_` columns are results.
 
+## Raw OI and volume
+Each evening `run_log.py` also saves `logs/<date>_raw.csv.gz` (whole-day 5-minute candles with
+volume and OI for every F&O stock, its two nearest futures, and every option that doubled or
+came close) and `logs/<date>_market.csv.gz` (end-of-day volume and OI of all scanned options).
+Stocks that did not double are kept on purpose: without them no pattern can be proved.
+
 ## 5-min detail
 Volume and OI for every 5-minute candle from the 100% candle onwards. Saved each evening in
 `logs/<date>_profile.csv`, so any past day can be opened. If a day is not saved, the app

@@ -486,6 +486,7 @@ class Scanner:
         self.lock = threading.Lock()
         self.master = self.master_day = None
         self.cache, self.result, self.scanned = {}, None, None
+        self.market = None  # last scanned options and their quotes, for the evening log
 
     def sessions(self, now):
         # Nifty candles tell us the last two trading days, holidays included.
@@ -544,6 +545,7 @@ class Scanner:
         oq = self.dhan.quotes("NSE_FNO", list(opts.sid))
         if not oq:
             raise DhanError("Dhan returned no option quotes.")
+        self.market = (opts, oq)
         late = now.date() > session or now.time() >= time(15, 25)
         if now.date() > session:
             good = set()  # overnight: Dhan's previous close is not reliable

@@ -32,3 +32,14 @@ if __name__ == "__main__":
         print(f"Daily log saved: logs/{res['session']}_signals.csv ({n} signals), plus 5-minute detail")
         for p in problems:
             print(f"  Missing data, left blank: {p}")
+        if not res["saved_only"]:
+            daily_log.save_market(sc.market, res["session"])
+        print("Saving OI and volume of all F&O stocks. This takes about 5 minutes...")
+        try:
+            n, problems = daily_log.save_raw(sc.dhan, sc.master, daily_log.scanned_options(sc),
+                                             res["session"])
+            print(f"Saved {n} instruments in logs/{res['session']}_raw.csv.gz")
+            if problems:
+                print(f"  {len(problems)} could not be fetched, for example {problems[0]}")
+        except en.DhanError as e:
+            print(f"  Raw data not saved, run this again: {e}")

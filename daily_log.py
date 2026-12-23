@@ -3,6 +3,10 @@
 logs/YYYY-MM-DD_signals.csv  one row per paper signal
 logs/YYYY-MM-DD_candles.csv  1-minute option candles of those signals, so any
                              other stop, target or entry can be replayed later
+logs/YYYY-MM-DD_raw.csv.gz   whole-day 5-minute candles with volume and OI: every
+                             F&O stock, its two nearest futures, and every option
+                             that doubled or came close
+logs/YYYY-MM-DD_market.csv.gz  end-of-day volume, OI and prices of all scanned options
 logs/YYYY-MM-DD_profile.csv  5-minute volume and OI from the 100% candle onwards
 Column prefixes say when a value was known:
   before_  before the signal candle began   -> usable as an entry filter
@@ -134,6 +138,71 @@ def save_profiles(dhan, futs, signals, day, folder=None):
     return len(parts), problems
 
 
+RAW = ["kind", "symbol", "side", "strike", "expiry", "security_id", "time",
+       "open", "high", "low", "close", "volume", "oi"]
+
+
+def save_raw(dhan, master, options, day, folder=None, progress=print):
+    """`options`: dicts with symbol, side, strike, expiry, security_id and, when
+    already fetched, `df`. Saved even if some fail; returns (instruments, problems)."""
+    folder = folder or LOG_DIR
+    os.makedirs(folder, exist_ok=True)
+    todo = [dict(o, kind="option", seg="NSE_FNO", ins="OPTSTK") for o in options]
+    for symbol, futs in sorted(master[2].items()):
+        live = [(x, sid) for x, sid in futs if x >= day][:2]
+        todo += [dict(kind="future", symbol=symbol, expiry=str(x), security_id=sid,
+                      seg="NSE_FNO", ins="FUTSTK") for x, sid in live]
+        if live and symbol in master[1]:
+            todo.append(dict(kind="stock", symbol=symbol, security_id=master[1][symbol],
+                             seg="NSE_EQ", ins="EQUITY"))
+    parts, problems = [], []
+    for n, x in enumerate(todo, 1):
+        if n % 100 == 0:
+            progress(f"  {n} of {len(todo)} instruments...")
+        df = x.get("df")
+        if df is None:
+            try:
+                df = dhan.candles(x["security_id"], x["seg"], x["ins"], day, day)
+            except en.DhanError as e:
+                if "login" in str(e):
+                    raise
+                problems.append(f"{x['kind']} {x['symbol']}: {e}")
+                continue
+        d = df[df.t.dt.date == day]
+        if d.empty:
+            continue
+        d = d.assign(time=d.t.dt.strftime("%H:%M"), **{k: x.get(k) for k in RAW[:6]})
+        parts.append(d.reindex(columns=RAW))
+    if parts:
+        write(pd.concat(parts), os.path.join(folder, f"{day}_raw.csv.gz"))
+    return len(parts), problems
+
+
+def save_market(market, day, folder=None):
+    """One row per scanned option at the end of the day, doubled or not."""
+    folder = folder or LOG_DIR
+    os.makedirs(folder, exist_ok=True)
+    opts, quotes = market
+    rows = []
+    for o in opts.itertuples():
+        x = quotes.get(str(o.sid)) or {}
+        h = x.get("ohlc") or {}
+        rows.append(dict(symbol=o.symbol, side=o.side, strike=o.strike, expiry=o.expiry,
+                         security_id=o.sid, lot=o.lot, last=x.get("last_price"),
+                         open=h.get("open"), high=h.get("high"), low=h.get("low"),
+                         dhan_close=h.get("close"), net_change=x.get("net_change"),
+                         volume=x.get("volume"), oi=x.get("oi")))
+    write(pd.DataFrame(rows), os.path.join(folder, f"{day}_market.csv.gz"))
+    return len(rows)
+
+
+def scanned_options(scanner):
+    """Options whose candles the scan already holds: no extra Dhan calls."""
+    return [dict(symbol=o.symbol, side=o.side, strike=o.strike, expiry=str(o.expiry),
+                 security_id=o.sid, df=scanner.cache[o.sid][1])
+            for o in scanner.market[0].itertuples() if o.sid in scanner.cache]
+
+
 def read_profile(day, sid, folder=None):
     path = os.path.join(folder or LOG_DIR, f"{day}_profile.csv")
     if not os.path.exists(path):
@@ -144,7 +213,7 @@ def read_profile(day, sid, folder=None):
 
 
 def write(df, path):
-    df.to_csv(path + ".tmp", index=False)
+    df.to_csv(path + ".tmp", index=False, compression="gzip" if path.endswith(".gz") else None)
     os.replace(path + ".tmp", path)
 
 
