@@ -320,3 +320,53 @@ def test_convert_old_days(tmp_path):
     assert en.totals(en.trades(log))["trades"] == 1 and en.saved_session(p)["session"] == "2026-12-22" and len(en.saved_session(p)["rows"]) == 2
     t = en.compare(en.trades(log)); assert list(t.Rule)[0] == "EMA21 stop (main rule)" and len(t) == 4 and not t.Rule.str.contains("10%").any()
     en.save_log([dict(r, rule="v5", cross_time=datetime(2026,12,22,9,35), exit_time=None, close_time=None)], p)   # later saves accept the file
+
+def verdict(vol, close, oi, entry, now=EOD, t=datetime(2026,12,22,9,35)):
+    f = frame(HIST, bars(D,"09:35",close+[close[-1]]*60)); n=len(HIST)
+    f["volume"] = [10]*n+vol+[5]*60; f["oi"] = [100]*n+oi+[oi[-1]]*60
+    m = m1([(c,c) for c in close+[close[-1]]*60 for _ in range(5)])
+    return en.three_candle_verdict(m, f, t, entry, 50, D, now)
+def test_verdict_on_the_three_real_trades():
+    a = verdict([42,91,287], [157.8,236.2,280.1], [236,246,325], 194)
+    assert a["verdict"] == "STRONG BUY" and a["checks"] == "Volume yes / Price yes / OI yes" and a["after3_entry"] == 280.1
+    v = verdict([736,498,468], [20.0,15.7,18.7], [1238,1277,1313], 20); assert v["verdict"] == "AVOID" and v["checks"] == "Volume no / Price no / OI no"
+    f = verdict([514,465,318], [365,443.7,352.4], [1043,1087,1163], 418.4); assert f["verdict"] == "AVOID" and f["pnl_after3"] is not None
+def test_verdict_rules_and_timing():
+    assert verdict([42,91,287], [157.8,236.2,280.1], [236,246,325], 194, now=datetime(2026,12,22,9,49))["verdict"] == "WAIT"
+    assert verdict([42,20,20], [157.8,236.2,280.1], [236,246,325], 194)["verdict"] == "WATCH"
+    assert verdict([42,91,287], [250,236,280], [236,230,225], 194)["verdict"] == "STRONG BUY"      # dip with OI falling is fine
+    assert verdict([42,91,287], [250,236,280], [236,240,245], 194)["verdict"] == "WATCH"           # dip with OI rising is not
+    assert verdict([42,91,287], [157.8,236.2,280.1], [0,0,0], 194)["verdict"] in ("STRONG BUY","NO OI")
+    x = verdict([42,91,287], [157.8,236.2,280.1], [236,246,325], 194, now=datetime(2026,12,22,9,50)); assert x["verdict"] == "STRONG BUY"
+def test_verdict_backfill_matches_live(tmp_path):
+    import backfill as bf
+    m = m1(APAR); five = to5(m); five["oi"] = range(1, len(five)+1)
+    r = ev([120,250], base=97); r["cross_time"] = datetime(2026,12,22,9,35); en.paper_trade(r, m, five, D, EOD)
+    r.update(rule="v5", date="2026-12-22", symbol="X", side="PE", strike=1.0, expiry="2026-12-29", security_id="7", primary="Yes")
+    p = str(tmp_path/"l.csv"); en.save_log([r], p); full = pd.read_csv(p); assert full.verdict[0] in ("STRONG BUY","WATCH","AVOID")
+    full.drop(columns=["verdict","checks","after3_entry","after3_status","pnl_after3"]+[c for c in full.columns if c.startswith("sig_")]).to_csv(p, index=False)
+    m.assign(security_id="7").to_csv(tmp_path/"2026-12-22_candles.csv", index=False)
+    class K:
+        def candles(s, *a, **k): return five
+    assert bf.backfill_verdict(K(), date(2026,12,23), p, str(tmp_path)) == (1, [])
+    pd.testing.assert_frame_equal(pd.read_csv(p)[full.columns], full, check_dtype=False)
+    b = en.by_verdict(en.trades(en.read_log(p))); assert len(b) == 1 and b["P&L Rs"][0] == full.sig_pnl[0] and b["P&L with EMA21 stop"][0] == full.pnl_after3[0]
+    assert en.by_verdict(en.trades(en.read_log("/nope"))).empty
+
+def test_signal_trade():
+    t0 = datetime(2026,12,22,9,50); f = lambda p, now=EOD, stop=250: en.signal_trade(m1(p, "09:50"), t0, 280.0, stop, 50, D, now)
+    v = f([(280,300)]+flat(300,14)+flat(320,15)+flat(340,15)+flat(360,15)+flat(400,270))
+    cost = 280
+    assert [v[f"sig_{k}m"] for k in (15,30,45,60)] == [20*50-cost, 40*50-cost, 60*50-cost, 80*50-cost]
+    assert (v["sig_status"], v["sig_exit"], v["sig_pnl"]) == ("DAY EXIT", 400, 120*50-cost)
+    v = f([(280,270),(270,240)]+flat(300,320)); assert (v["sig_status"], v["sig_exit"], v["sig_pnl"]) == ("STOP", 250, -30*50-cost)
+    assert f"{v['sig_exit_time']:%H:%M}" == "09:51" and v["sig_15m"] == 20*50-cost        # holding figures ignore the stop
+    v = f(flat(290,20), now=datetime(2026,12,22,10,10)); assert v["sig_status"] == "OPEN" and v["sig_exit"] is None and "sig_30m" not in v and v["sig_pnl"] == 10*50-cost
+def test_signal_stop_is_the_third_candle_low():
+    a = verdict([42,91,287], [157.8,236.2,280.1], [236,246,325], 194); assert a["sig_stop"] == 236.2 and a["after3_entry"] == 280.1
+def test_option_name():
+    n = lambda k, s, f: en.option_name(dict(strike=k, side=s, fut_at_signal=f))
+    assert (n(1300,"CE",1305), n(1300,"CE",1250), n(1300,"CE",1400), n(15000,"PE",15600), n(200.5,"PE",None)) == ("1300 CE ATM","1300 CE OTM 4%","1300 CE ITM 7%","15000 PE OTM 4%","200.5 PE")
+def test_strong_by_day():
+    d = pd.DataFrame(dict(date=["a","a","b","b"], verdict=["STRONG BUY"]*3+["AVOID"], sig_status=["STOP","DAY EXIT","OPEN","STOP"], sig_pnl=[-100,300,50,-9]))
+    assert en.strong_by_day(d).values.tolist() == [["a",2,1,200]]
