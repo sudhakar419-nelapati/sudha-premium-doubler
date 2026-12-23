@@ -1,3 +1,4 @@
+import hashlib
 import hmac
 
 import pandas as pd
@@ -15,8 +16,15 @@ st.caption("F&O stock options up 100% or more from yesterday's last 5-minute can
 
 
 @st.cache_resource(max_entries=2)
-def scanner(cid, token):
+def _scanner(cid, token, code):
     return en.Scanner(en.Dhan(cid, token))
+
+
+def scanner(cid, token):
+    """Kept between refreshes, but rebuilt whenever engine.py changes, so an
+    update can never leave the old rules running."""
+    with open(en.__file__, "rb") as f:
+        return _scanner(cid, token, hashlib.sha256(f.read()).hexdigest())
 
 
 def secrets():
