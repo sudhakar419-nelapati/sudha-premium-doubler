@@ -22,6 +22,8 @@ if __name__ == "__main__":
     print(f"Closed P&L today Rs {today['pnl']:,.0f} ({today['trades']} trades) | "
           f"overall Rs {all_['pnl']:,.0f} ({all_['trades']} trades, {all_['win']:.0f}% wins)")
     print(en.compare(t).to_string(index=False))
+    if len(en.by_verdict(t)):
+        print(en.by_verdict(t).to_string(index=False))
     if res["saved_only"]:
         print("Note: Dhan's previous-close data was gone, so only options already in "
               "paper_trades.csv were rechecked. Run this between 3:45 pm and midnight.")

@@ -68,6 +68,42 @@ def convert(dhan, today, path=None, folder=LOG_DIR):
     return sum(r["primary"] == "Yes" for r in new), notes
 
 
+def backfill_verdict(dhan, today, path=None, folder=LOG_DIR):
+    """Fills the Signal label for trades logged before it existed."""
+    path = path or en.LOG_FILE
+    log = en.read_log(path).astype(object)
+    todo = log[(log.rule == en.RULE_VERSION) & (log.primary == "Yes") & log.entry.notna()
+               & log.verdict.isna() & (log.expiry.astype(str) >= str(today))
+               & (log.date.astype(str) < str(today))]
+    done, notes = 0, []
+    for i, r in todo.iterrows():
+        name = os.path.join(folder, f"{r.date}_candles.csv")
+        if not os.path.exists(name):
+            notes.append(f"{r.date} {r.symbol}: no saved 1-minute candles")
+            continue
+        day = date.fromisoformat(str(r.date))
+        m = pd.read_csv(name, parse_dates=["t"])
+        m = m[m.security_id.astype(str) == str(r.security_id)].sort_values("t")
+        try:
+            five = dhan.candles(r.security_id, "NSE_FNO", "OPTSTK", day - timedelta(days=8), day)
+        except en.DhanError as e:
+            if "login" in str(e):
+                raise
+            notes.append(f"{r.date} {r.symbol}: {e}")
+            continue
+        v = en.three_candle_verdict(m, five, pd.Timestamp(f"{r.date} {r.cross_time}"), float(r.entry),
+                                    float(r.lot), day, datetime.combine(day, time(16)))
+        for k, x in v.items():
+            log.at[i, k] = x
+        done += 1
+        then = f"Rs {v['pnl_after3']:,.0f}" if v["pnl_after3"] is not None else "-"
+        print(f"  {r.symbol} {r.side} {r.cross_time}: {v['verdict']} ({v['checks']}) | main rule "
+              f"Rs {float(r.pnl):,.0f} | bought after 3rd candle at {v['after3_entry']}: {then}")
+    if done:
+        save(log, path)
+    return done, notes
+
+
 def backfill_buildup(dhan, futs, today, path=None):
     """Needs Dhan: fills build-up for logged signals whose option has not expired."""
     path = path or en.LOG_FILE
@@ -109,6 +145,12 @@ if __name__ == "__main__":
         print(f"Replayed {k} signals.")
         for x in bad:
             print("  Skipped", x)
+        print("Signal label:")
+        k, bad = backfill_verdict(dhan, en.now_ist().date())
+        for x in bad:
+            print("  Skipped", x)
+        if len(en.by_verdict(en.trades(en.read_log()))):
+            print(en.by_verdict(en.trades(en.read_log())).to_string(index=False))
         print("Build-up:")
         master = en.load_master()
         futs = master[2]

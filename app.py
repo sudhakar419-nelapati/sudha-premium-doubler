@@ -91,19 +91,21 @@ tradable_only = st.sidebar.checkbox("Tradable only", False)
 all_strikes = st.sidebar.checkbox("Show every strike", False)
 st.sidebar.caption("These filters change the display only, never the paper log.")
 
-COLS = {"symbol": "Symbol", "cross": "100% candle", "buildup": "Build-up", "tradable": "Tradable", "chart": "Option chart",
+COLS = {"symbol": "Symbol", "cross": "100% candle", "verdict": "Signal", "buildup": "Build-up", "tradable": "Tradable", "chart": "Option chart",
         "lots_candle": "Lots/candle", "strike": "Strike", "base": "Yday last",
         "premium": "Premium", "gain": "Gain %", "max_gain": "Max gain %",
         "entry": "Entry", "stop": "EMA21 stop", "ema_gap": "Risk at entry %", "best": "Best %",
         "exit": "Exit/now", "status": "Status", "ret": "Trade %", "pnl": "P&L Rs", "candle_stop": "Candle SL", "pnl_candle": "P&L candle SL",
         "close_entry": "Close entry", "close_status": "Close status", "pnl_close": "P&L after close",
-        "fut_price_chg": "Future %", "fut_oi_chg": "Future OI %", "fut_oi_x": "Future OI Δx",
+        "checks": "Signal checks", "after3_entry": "Price after 3rd candle",
+        "pnl_after3": "P&L if bought then", "fut_price_chg": "Future %", "fut_oi_chg": "Future OI %", "fut_oi_x": "Future OI Δx",
         "opt_buildup": "Option OI", "opt_oi_chg": "Option OI %", "opt_oi_x": "Option OI Δx", "spread": "Spread %", "why_not": "Why not"}
 LINK = {"Option chart": st.column_config.LinkColumn(display_text="Open chart")}
 
 
 def colour(v):
-    return {"Long build-up": "color: #1a9850", "Short covering": "color: #66bd63",
+    return {"STRONG BUY": "color: #1a9850; font-weight: bold", "AVOID": "color: #d73027",
+            "WATCH": "color: #b8860b", "Long build-up": "color: #1a9850", "Short covering": "color: #66bd63",
             "Short build-up": "color: #d73027", "Long unwinding": "color: #f46d43",
             "Yes": "color: #1a9850", "No": "color: #d73027"}.get(v, "")
 
@@ -116,17 +118,18 @@ def table(rows, side):
         st.info(f"No {side} option has doubled in this session so far.")
         return
     df = pd.DataFrame(rows).reindex(columns=[c for c in COLS if c != "cross"] + ["cross_time"])
-    df["buildup"] = df["buildup"].fillna("-")
+    for c in ("buildup", "verdict", "checks"):
+        df[c] = df[c].fillna("-")
     df["opt_buildup"] = df["opt_buildup"].fillna("-")
     df["cross"] = [f"{t:%H:%M}" for t in df.cross_time]
     df = df[list(COLS)].rename(columns=COLS)
     nums = ["Lots/candle", "Strike", "Yday last", "Premium", "Gain %", "Max gain %",
             "Entry", "EMA21 stop", "Risk at entry %", "Best %", "Exit/now", "Trade %", "P&L Rs", "Candle SL", "P&L candle SL", "Close entry", "P&L after close",
-            "Future %", "Future OI %", "Future OI Δx", "Option OI %", "Option OI Δx", "Spread %"]
+            "Price after 3rd candle", "P&L if bought then", "Future %", "Future OI %", "Future OI Δx", "Option OI %", "Option OI Δx", "Spread %"]
     df[nums] = df[nums].apply(pd.to_numeric, errors="coerce")
     blank = [c for c in nums if df[c].isna().all()]  # e.g. live prices in a saved session
     df, nums = df.drop(columns=blank), [c for c in nums if c not in blank]
-    st.dataframe(df.style.map(colour, subset=["Tradable", "Build-up"]).format(precision=1, na_rep="-", subset=nums),
+    st.dataframe(df.style.map(colour, subset=["Tradable", "Build-up", "Signal"]).format(precision=1, na_rep="-", subset=nums),
                  hide_index=True, column_config=LINK)
 
 
@@ -202,6 +205,12 @@ def pnl_view(session):
         st.markdown("**P&L by stock**")
         st.dataframe(stock.rename(columns={"symbol": "Symbol"}).sort_values("P&L", ascending=False),
                      hide_index=True)
+        verdict = en.by_verdict(t)
+        if len(verdict):
+            st.markdown("**P&L by Signal**")
+            st.caption("Signal is decided when the 3rd candle closes, so the price is different by "
+                       "then: judge it by the last two columns. Made from 3 trades and not proven.")
+            st.dataframe(verdict, hide_index=True)
         setup = en.by_setup(t)
         if len(setup):
             st.markdown("**P&L by build-up**")

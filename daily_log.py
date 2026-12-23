@@ -26,7 +26,8 @@ TRADE = ["rule", "date", "symbol", "side", "strike", "expiry", "security_id", "t
          "ret", "pnl", "pnl_delayed", "candle_stop", "candle_status", "pnl_candle", "close_time",
          "close_entry", "close_status", "pnl_close", "unclear",
          "buildup_before", "buildup", "fut_price_chg", "fut_oi_chg", "opt_buildup", "opt_oi_chg",
-         "fut_oi_x", "opt_oi_x", "ema_gap", "best"]
+         "fut_oi_x", "opt_oi_x", "ema_gap", "best", "verdict", "checks",
+         "after3_entry", "after3_status", "pnl_after3"]
 BEFORE = ["days_to_expiry", "other_signals", "stock_price", "otm_pct", "option_gap_pct",
           "option_lots", "option_lots_per_candle", "option_vol_vs_yday", "option_turnover_rs",
           "oi", "oi_change_pct", "stock_gap_pct", "stock_move_pct", "stock_vol_ratio",

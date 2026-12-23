@@ -46,7 +46,8 @@ LOG_COLS = ["rule", "date", "symbol", "side", "strike", "expiry", "security_id",
             "close_time", "close_entry", "close_status", "close_exit", "pnl_close",
             "buildup_before", "buildup", "fut_price_chg", "fut_oi_chg",
             "opt_buildup", "opt_oi_chg", "fut_oi_x", "opt_oi_x",
-            "ema_gap", "best"]
+            "ema_gap", "best",
+            "verdict", "checks", "after3_entry", "after3_status", "pnl_after3"]
 
 
 def now_ist():
@@ -216,7 +217,9 @@ NO_TRADE = dict(entry=None, stop=None, target=None, exit_time=None, exit=None, r
                 unclear=None, capital=None, pnl=None, pnl_delayed=None,
                 candle_stop=None, candle_status=None, candle_exit=None, pnl_candle=None,
                 close_time=None, close_entry=None, close_status=None, close_exit=None,
-                pnl_close=None, ema_gap=None, best=None)
+                pnl_close=None, ema_gap=None, best=None,
+                verdict=None, checks=None, after3_entry=None, after3_status=None,
+                pnl_after3=None)
 
 
 def close_entry_trade(m, five, level, lot, session, now):
@@ -241,6 +244,43 @@ def close_entry_trade(m, five, level, lot, session, now):
         return dict(out, close_status="NO ENTRY" if gone else "WAITING")
     last = datetime.combine(session, LAST_ENTRY) + timedelta(minutes=5)
     return dict(out, close_status="NO ENTRY" if now >= last else "WAITING")
+
+
+def three_candle_verdict(m, five, t, entry, lot, session, now):
+    """Label only. Read when the 3rd candle closes, the 100% candle being the 1st:
+      Volume: candles 2 and 3 average more than candle 1
+      Price:  candle 3 closes above the entry price
+      OI:     neither candle 2 nor 3 has premium down with OI up (sellers adding)
+    3 of 3 = STRONG BUY, 2 = WATCH, else AVOID. Also records buying at the next
+    minute's open, whatever the label, so the labels can be compared fairly."""
+    step = timedelta(minutes=5)
+    out = dict(verdict="WAIT", checks=None, after3_entry=None, after3_status=None, pnl_after3=None)
+    ready = t + 3 * step
+    if now < ready:
+        return out
+    f = five.drop_duplicates("t").set_index("t").sort_index()
+    f = f[f.index < ready]
+    times = [t - step, t, t + step, t + 2 * step]
+    vol = f.volume.reindex(times).fillna(0)
+    close = f.close.reindex(times[1:], method="ffill")
+    if "oi" not in f or not (f.oi > 0).any():
+        return dict(out, verdict="NO OI")
+    oi = f.oi.where(f.oi > 0).ffill().reindex(times[1:], method="ffill")
+    volume = (vol.iloc[2] + vol.iloc[3]) / 2 > vol.iloc[1]
+    price = close.iloc[2] > entry
+    sellers = any(close.iloc[i] < close.iloc[i - 1] and oi.iloc[i] > oi.iloc[i - 1] for i in (1, 2))
+    score = int(volume) + int(price) + int(not sellers)
+    word = lambda x: "yes" if x else "no"
+    out.update(verdict={3: "STRONG BUY", 2: "WATCH"}.get(score, "AVOID"),
+               checks=f"Volume {word(volume)} / Price {word(price)} / OI {word(not sellers)}")
+    later = m[m.t >= ready]
+    if len(later) and later.t.iloc[0] - ready <= step:
+        n = later.iloc[0]
+        v = ema_trade(m, five, n.t, float(n.open), lot, session, now)
+        if v:
+            out.update(after3_entry=round(float(n.open), 2), after3_status=v["status"],
+                       pnl_after3=v["pnl"])
+    return out
 
 
 def paper_trade(r, m, five, session, now):
@@ -269,6 +309,7 @@ def paper_trade(r, m, five, session, now):
     r.update(candle_stop=round(low, 2), candle_status=v["status"],
              candle_exit=v["exit"], pnl_candle=v["pnl"])
     r.update(close_entry_trade(m, five, level, lot, session, now))
+    r.update(three_candle_verdict(m, five, r["cross_time"], entry, lot, session, now))
     if entry < MIN_ENTRY:
         r["tradable"], r["why_not"] = "No", ", ".join(filter(None, [r["why_not"], "premium too low"]))
     later = m[m.t >= c.t + timedelta(minutes=5)]
@@ -732,12 +773,13 @@ def read_log(path=LOG_FILE):
 def trades(log):
     """The paper trades that count: one per stock and side per day, tradable."""
     t = log[(log.rule == RULE_VERSION) & (log.primary == "Yes") & (log.tradable == "Yes")].copy()
-    for c in ("pnl", "pnl_delayed", "pnl_candle", "pnl_close", "capital", "ret"):
+    for c in ("pnl", "pnl_delayed", "pnl_candle", "pnl_close", "pnl_after3", "capital", "ret"):
         t[c] = pd.to_numeric(t[c], errors="coerce")
     return t
 
 
-STATUS = {"pnl_candle": "candle_status", "pnl_close": "close_status"}
+STATUS = {"pnl_candle": "candle_status", "pnl_close": "close_status",
+          "pnl_after3": "after3_status"}
 
 
 def totals(t, col="pnl"):
@@ -762,6 +804,19 @@ def compare(t):
         out.append({"Rule": name, "Trades": v["trades"], "Win %": round(v["win"]),
                     "P&L Rs": round(v["pnl"]), "Worst trade Rs": x.min() if len(x) else None})
     return pd.DataFrame(out)
+
+
+def by_verdict(t):
+    """Did the 3-candle label separate winners from losers?"""
+    rows = []
+    for name in ("STRONG BUY", "WATCH", "AVOID"):
+        g = t[t.verdict == name]
+        a, b = totals(g), totals(g, "pnl_after3")
+        if len(g):
+            rows.append({"Signal": name, "Trades": a["trades"], "Win %": round(a["win"]),
+                         "P&L Rs": round(a["pnl"]), "Bought after 3rd candle": b["trades"],
+                         "Win % then": round(b["win"]), "P&L Rs then": round(b["pnl"])})
+    return pd.DataFrame(rows)
 
 
 def by_setup(t):
