@@ -49,7 +49,8 @@ LOG_COLS = ["rule", "date", "symbol", "side", "strike", "expiry", "security_id",
             "ema_gap", "best",
             "verdict", "checks", "after3_entry", "after3_status", "pnl_after3",
             "sig_stop", "sig_status", "sig_exit", "sig_exit_time", "sig_pnl",
-            "sig_15m", "sig_30m", "sig_45m", "sig_60m", "fut_at_signal"]
+            "sig_15m", "sig_30m", "sig_45m", "sig_60m", "fut_at_signal",
+            "pnl_15m", "pnl_30m", "pnl_45m", "pnl_60m"]
 
 
 def now_ist():
@@ -224,7 +225,7 @@ NO_TRADE = dict(entry=None, stop=None, target=None, exit_time=None, exit=None, r
                 verdict=None, checks=None, after3_entry=None, after3_status=None,
                 pnl_after3=None, sig_stop=None, sig_status=None, sig_exit=None,
                 sig_exit_time=None, sig_pnl=None, sig_15m=None, sig_30m=None, sig_45m=None,
-                sig_60m=None)
+                sig_60m=None, pnl_15m=None, pnl_30m=None, pnl_45m=None, pnl_60m=None)
 
 
 def close_entry_trade(m, five, level, lot, session, now):
@@ -251,6 +252,16 @@ def close_entry_trade(m, five, level, lot, session, now):
     return dict(out, close_status="NO ENTRY" if now >= last else "WAITING")
 
 
+def holding(m, start, entry, lot, session, now, name):
+    """Rupees from simply holding 15, 30, 45 and 60 minutes, stop or no stop."""
+    out, last = {}, datetime.combine(session, DAY_EXIT) + timedelta(minutes=5)
+    for k in (15, 30, 45, 60):
+        end = start + timedelta(minutes=k)
+        if end <= now and end <= last:
+            out[f"{name}_{k}m"] = rupees(m[(m.t >= start) & (m.t < end)].close.iloc[-1], entry, lot)
+    return out
+
+
 def signal_trade(m, start, entry, stop, lot, session, now):
     """The trade shown in the dashboard: bought right after the signal, stop at
     the low of the signal (3rd) candle, else sold at the close of the 15:10
@@ -259,12 +270,7 @@ def signal_trade(m, start, entry, stop, lot, session, now):
     v = fixed_stop_trade(m, start, entry, lot, session, now, stop, start)
     out = dict(sig_stop=round(stop, 2), sig_status=v["status"], sig_pnl=v["pnl"],
                sig_exit=None if v["status"] == "OPEN" else v["exit"], sig_exit_time=v["exit_time"])
-    last = datetime.combine(session, DAY_EXIT) + timedelta(minutes=5)
-    for k in (15, 30, 45, 60):
-        end = start + timedelta(minutes=k)
-        if end <= now and end <= last:
-            out[f"sig_{k}m"] = rupees(m[(m.t >= start) & (m.t < end)].close.iloc[-1], entry, lot)
-    return out
+    return dict(out, **holding(m, start, entry, lot, session, now, "sig"))
 
 
 def three_candle_verdict(m, five, t, entry, lot, session, now):
@@ -324,6 +330,7 @@ def paper_trade(r, m, five, session, now):
                  why_not=", ".join(filter(None, [r["why_not"], "too few candles for EMA21"])))
         return
     r.update(main, entry=round(entry, 2))
+    r.update(holding(m, c.t, entry, lot, session, now, "pnl"))
     # Comparison: stop at the low of the 5-minute candle that reached +100%,
     # known, and so active, only once that candle closes.
     closes = r["cross_time"] + timedelta(minutes=5)
@@ -547,6 +554,31 @@ def saved_options(session):
                          "lot": pd.to_numeric(log.lot)}).dropna()
 
 
+def atm_screen(opts, quotes, stocks, ids, prev_ok):
+    """One row per stock: the CE and PE nearest its opening price, side by side.
+    Uses quotes the scan already has. Max % is the day's high against yesterday."""
+    rows = []
+    for symbol, g in opts.groupby("symbol"):
+        x = stocks.get(str(ids.get(symbol))) or {}
+        ref = num((x.get("ohlc") or {}).get("open")) or num(x.get("last_price"))
+        if ref <= 0:
+            continue
+        strike = min(sorted(g.strike.unique()), key=lambda k: abs(k - ref))
+        row = {"Stock": symbol, "Stock Open": ref, "ATM Strike": strike}
+        for side in ("CE", "PE"):
+            o = g[(g.strike == strike) & (g.side == side)]
+            q = (quotes.get(str(o.sid.iloc[0])) or {}) if len(o) else {}
+            h, ltp, vol = q.get("ohlc") or {}, num(q.get("last_price")), num(q.get("volume"))
+            prev = num(h.get("close")) if prev_ok else 0
+            row[f"{side} LTP"] = ltp or None
+            row[f"{side} Change %"] = round((ltp / prev - 1) * 100, 1) if prev > 0 and ltp > 0 else None
+            row[f"{side} Max %"] = round((num(h.get("high")) / prev - 1) * 100, 1) if prev > 0 and vol > 0 else None
+            row[f"{side} Volume"] = int(vol)
+            row[f"{side} Contracts"] = int(vol / o.lot.iloc[0]) if len(o) else 0
+        rows.append(row)
+    return rows
+
+
 class Scanner:
     def __init__(self, dhan, master_loader=load_master, clock=now_ist, saved=saved_options):
         self.dhan, self.load, self.clock, self.saved = dhan, master_loader, clock, saved
@@ -640,7 +672,7 @@ class Scanner:
             # Loose first pass only. Yesterday's real candle decides below.
             # 0.8: the official close can differ from the last candle.
             if high >= 0.8 * (1 + THRESHOLD / 100) * min(refs) and high >= MIN_BASE * 2:
-                cands.append((num(x["volume"]) * ltp, o, x))
+                cands.append((num(x["volume"]) * ltp + (1e15 if high >= 0.95 * 2 * min(refs) else 0), o, x))
             pc = refs[0]
             g = (ltp / pc - 1) * 100
             if not late and NEAR_PCT <= g < THRESHOLD and pc >= MIN_BASE:
@@ -738,7 +770,7 @@ class Scanner:
         return dict(session=session, prev=prev, at=now, rows=rows, near=near,
                     scanned=len(opts), stocks=opts.symbol.nunique(),
                     dropped=dropped, failed=failed, final=final,
-                    saved_only=not good)
+                    saved_only=not good, atm=atm_screen(opts, oq, q, ids, "close" in good))
 
 
 def save_log(rows, path=LOG_FILE):

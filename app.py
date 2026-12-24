@@ -93,14 +93,14 @@ st.sidebar.caption("These filters change the display only, never the paper log."
 
 COLS = {"symbol": "Symbol", "option": "ATM option", "cross": "100% candle", "signal": "Signal",
         "buildup": "Build-up", "chart": "Option chart", "premium": "Premium", "gain": "Gain %",
-        "after3_entry": "Entry", "sig_15m": "15M P&L", "sig_30m": "30M P&L", "sig_45m": "45M P&L",
-        "sig_60m": "1H P&L", "sig_exit": "Exit", "sig_stop": "Strong-buy candle SL",
-        "sig_status": "Status", "sig_pnl": "P&L if bought then", "checks": "Signal checks",
+        "entry": "Entry", "pnl_15m": "15M P&L", "pnl_30m": "30M P&L", "pnl_45m": "45M P&L",
+        "pnl_60m": "1H P&L", "exit": "Exit", "stop": "Stop loss (EMA21)",
+        "status": "Status", "pnl": "P&L Rs", "checks": "Signal checks",
         "fut_price_chg": "Future %", "fut_oi_chg": "Future OI %", "fut_oi_x": "Future OI Δx",
         "opt_buildup": "Option OI", "opt_oi_chg": "Option OI %", "opt_oi_x": "Option OI Δx",
         "spread": "Spread %", "why_not": "Why not"}
-WORDS = ["option", "cross", "signal", "buildup", "sig_status", "checks", "opt_buildup", "why_not"]
-RUPEES = ["15M P&L", "30M P&L", "45M P&L", "1H P&L", "P&L if bought then"]
+WORDS = ["option", "cross", "signal", "buildup", "status", "checks", "opt_buildup", "why_not"]
+RUPEES = ["15M P&L", "30M P&L", "45M P&L", "1H P&L", "P&L Rs"]
 SIGNALS = ["STRONG BUY", "WATCH", "AVOID", "WAIT", "OTHER"]
 LINK = {"Option chart": st.column_config.LinkColumn(display_text="Open chart")}
 
@@ -144,6 +144,7 @@ def table(rows, side, wanted):
         at = f" {r['cross_time'] + pd.Timedelta(minutes=15):%H:%M}"
         known = group(r) in ("STRONG BUY", "WATCH", "AVOID")
         out.append({**r, "option": en.option_name(r), "cross": f"{r['cross_time']:%H:%M}",
+                    "exit": None if r["status"] == "OPEN" else r.get("exit"),
                     "signal": (r.get("verdict") or "-") + (at if known else "")})
     df = pd.DataFrame(out).reindex(columns=list(COLS))
     df[WORDS] = df[WORDS].astype(object).where(df[WORDS].notna(), "-").replace("", "-")
@@ -156,6 +157,27 @@ def table(rows, side, wanted):
                  .format(precision=1, na_rep="-", subset=[c for c in nums if c not in RUPEES])
                  .format("{:,.0f}", na_rep="-", subset=RUPEES),
                  hide_index=True, column_config=LINK)
+
+
+def side_colour(row):
+    return ["background-color: #e6ffe6; color: black" if str(c).startswith("CE")
+            else "background-color: #ffe6e6; color: black" if str(c).startswith("PE") else ""
+            for c in row.index]
+
+
+def atm_view(rows, at):
+    if not rows:
+        st.info("This screen is live only: it fills from 9:15.")
+        return
+    st.caption("One row per stock. ATM strike is fixed from the opening price. Tap a column header to "
+               "sort. Max % = highest gain today, so options that doubled and fell back still show.")
+    df = pd.DataFrame(rows).rename(columns={"Stock": f"Stock ({at:%H:%M:%S})"})
+    number = st.column_config.NumberColumn
+    config = {c: number(format="%d") if c.endswith(("Volume", "Contracts")) else
+              number(format="%.1f%%") if c.endswith("%") else number(format="%g")
+              for c in df.columns[1:]}
+    st.dataframe(df.style.apply(side_colour, axis=1), column_config=config, hide_index=True,
+                 height=(len(df) + 1) * 35 + 3)
 
 
 DETAIL = {"time": "Candle", "price": "Premium", "price_chg": "Chg %", "volume": "Volume lots",
@@ -205,20 +227,6 @@ def detail_view():
 
 def pnl_view(session):
     t = en.trades(en.read_log())
-    strong = en.totals(t[t.verdict == "STRONG BUY"], "sig_pnl")
-    st.metric("STRONG BUY only", f"Rs {strong['pnl']:,.0f}",
-              f"{strong['trades']} closed trades, {strong['win']:.0f}% wins", delta_color="off")
-    verdict = en.by_verdict(t)
-    if len(verdict):
-        st.caption("Bought just after the signal, stop at the low of the signal candle, else sold at "
-                   "3:10. 15M to 1H = simply holding that long. The label came from 3 trades and is "
-                   "unproven: it helps only if STRONG BUY clearly beats AVOID.")
-        st.dataframe(verdict, hide_index=True)
-        days = en.strong_by_day(t)
-        if len(days):
-            st.markdown("**STRONG BUY by day**")
-            st.dataframe(days, hide_index=True)
-    st.divider()
     done = en.totals(t)
     live = t[(t.status == "OPEN") & (t.date == session)]
     stale = t[(t.status == "OPEN") & (t.date != session)]
@@ -228,6 +236,20 @@ def pnl_view(session):
     b.metric("Open P&L now", f"Rs {live.pnl.sum():,.0f}", f"{len(live)} open", delta_color="off")
     st.markdown("**All rules compared**")
     st.dataframe(en.compare(t), hide_index=True)
+    st.markdown("**Only for comparison: bought after the Signal**")
+    strong = en.totals(t[t.verdict == "STRONG BUY"], "sig_pnl")
+    st.metric("STRONG BUY only", f"Rs {strong['pnl']:,.0f}",
+              f"{strong['trades']} closed trades, {strong['win']:.0f}% wins", delta_color="off")
+    verdict = en.by_verdict(t)
+    if len(verdict):
+        st.caption("Bought just after the signal, stop at the low of the signal candle, else sold at "
+                   "3:10. 15M to 1H = simply holding that long. The label failed its first "
+                   "test on 23 Dec: do not trade from it.")
+        st.dataframe(verdict, hide_index=True)
+        days = en.strong_by_day(t)
+        if len(days):
+            st.markdown("**STRONG BUY by day**")
+            st.dataframe(days, hide_index=True)
     st.caption(f"1 lot per trade, after {en.COST_PCT:g}% assumed cost. One trade per stock and side "
                "per day, Tradable = Yes only. Candle-low stop = low of the 5-minute candle that reached +100%. "
                "Buy after close = wait for a 5-minute candle to close above +100%. "
@@ -298,10 +320,14 @@ def show(res):
     if latest:
         st.success("Latest to reach 100%: " + ", ".join(
             f"{r['symbol']} {r['strike']:g} {r['side']} ({r['cross_time']:%H:%M} candle)" for r in latest))
-    wanted = st.multiselect("Signal", SIGNALS, default=["STRONG BUY"], key="signal_filter",
-                            help="WAIT = 3rd candle not closed yet. Clear all to see everything.")
-    ce, pe, det, pnl_tab, near, log_tab = st.tabs(
-        ["CE · 100%+", "PE · 100%+", "5-min detail", "P&L", "Approaching", "Paper log"])
+    wanted = st.multiselect("Signal", SIGNALS, default=[], key="signal_filter",
+                            placeholder="All stocks that reached 100%",
+                            help="Every stock is bought on paper at 100%, whatever its signal. "
+                                 "WAIT = 3rd candle not closed yet.")
+    atm, ce, pe, det, pnl_tab, near, log_tab = st.tabs(
+        ["ATM screen", "CE · 100%+", "PE · 100%+", "5-min detail", "P&L", "Approaching", "Paper log"])
+    with atm:
+        atm_view(res.get("atm"), res.get("at"))
     with ce:
         table(res["rows"], "CE", wanted)
     with pe:
