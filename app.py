@@ -53,14 +53,19 @@ def token_memory():
 # With a PIN set, the token is remembered for your next visit. Without one, a
 # visitor could use it, so it then stays in this browser session only.
 saved = token_memory() if pin else st.session_state
+auto = st.sidebar.checkbox("Auto-refresh", True)
+every = st.sidebar.number_input("Refresh every (sec)", min_value=60, max_value=900, value=120, step=30,
+                                help="Below 120 uses more of the Dhan limit your other apps share.")
+if st.sidebar.button("Refresh now"):
+    st.session_state["force"] = "refresh"
+if st.sidebar.button("Rebuild today's picks (slow)", help="Fetches today's candles again."):
+    st.session_state["force"] = "rebuild"
+st.sidebar.divider()
+status = st.sidebar.empty()
 with st.sidebar.form("dhan_login", clear_on_submit=True):
-    typed_token = st.text_input("Dhan access token", type="password")
-    typed_id = st.text_input("Dhan client ID (only if asked)")
-    if st.form_submit_button("Connect"):
-        if typed_token.strip():
-            saved["dhan_token"] = "".join(typed_token.split())
-        if typed_id.strip():
-            saved["dhan_id"] = typed_id.strip()
+    typed_token = st.text_input("New Dhan access token", type="password")
+    if st.form_submit_button("Save token") and typed_token.strip():
+        saved["dhan_token"] = "".join(typed_token.split())
 
 
 def login():
@@ -77,9 +82,9 @@ def login():
     except en.DhanError:
         if token:
             raise en.DhanError("Could not read the client ID from this token. "
-                               "Enter it in the left sidebar too.")
+                               "Enter it in the left sidebar.")
         raise en.DhanError("Paste your Dhan access token in the left sidebar and press "
-                           "Connect. On a phone, tap >> at the top left.")
+                           "Save token. On a phone, tap >> at the top left.")
     expiry = en.token_info(token)[1]
     if expiry and expiry <= en.now_ist():
         raise en.DhanError(f"This Dhan token expired on {expiry:%d %b, %H:%M}. "
@@ -87,6 +92,18 @@ def login():
     return cid, token, expiry
 
 
+try:
+    _, _, until = login()
+    status.success(f"Token saved, valid until {until:%d %b, %H:%M}" if until else "Token saved")
+except en.DhanError as problem:
+    if "client ID" in str(problem):  # rare: the ID could not be read from the token
+        typed_id = status.text_input("Dhan client ID")
+        if typed_id.strip():
+            saved["dhan_id"] = typed_id.strip()
+            st.rerun()
+    else:
+        status.warning("Token expired" if "expired" in str(problem) else "No token yet")
+st.sidebar.divider()
 tradable_only = st.sidebar.checkbox("Tradable only", False)
 all_strikes = st.sidebar.checkbox("Show every strike", False)
 st.sidebar.caption("These filters change the display only, never the paper log.")
@@ -280,7 +297,7 @@ def pnl_view(session):
             columns={"exit": "now", "ret": "trade %", "best": "best %", "pnl": "P&L Rs"}), hide_index=True)
 
 
-@st.fragment(run_every="120s")
+@st.fragment(run_every=f"{int(every)}s" if auto else None)
 def body():
     if en.market_not_open(en.now_ist()):
         res = en.saved_session()
@@ -297,11 +314,20 @@ def body():
     try:
         with st.spinner("Scanning options..."):
             cid, token, expiry = login()
-            res = scanner(cid, token).scan()
+            sc = scanner(cid, token)
+            force = st.session_state.pop("force", None)
+            if force == "rebuild":
+                with sc.lock:
+                    sc.cache.clear()
+                    sc.scanned = None
+            # two quick presses must not scan twice
+            res = sc.scan(max_age=15 if force else max(15, int(every) - 20))
         en.save_log(res["rows"])
     except en.DhanError as e:
         st.error(str(e))
         return
+    if not auto:
+        st.caption("Auto-refresh is off. Use Refresh now in the sidebar.")
     st.markdown(f"**Session:** {res['session']} · **Compared with:** last candle of {res['prev']} "
                 f"· **Updated:** {res['at']:%H:%M:%S}")
     if expiry:
