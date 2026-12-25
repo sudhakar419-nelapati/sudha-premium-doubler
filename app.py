@@ -1,6 +1,7 @@
 import hashlib
 import hmac
 import os
+from datetime import time
 
 import pandas as pd
 import streamlit as st
@@ -401,6 +402,13 @@ def body():
             cid, token, expiry = login()
             sc = scanner(cid, token)
             force = st.session_state.pop("force", None)
+            # Ask once a day whether today is a session. On a holiday, Dhan often
+            # refuses live prices, so do not ask for them at all.
+            if now.time() >= time(9, 30) and st.session_state.get("checked_day") != str(now.date()):
+                st.session_state["holiday"] = sc.sessions(now)[0] < now.date()
+                st.session_state["checked_day"] = str(now.date())
+            if st.session_state.get("holiday") and st.session_state.get("checked_day") == str(now.date()):
+                raise en.DhanError("The market is closed today.")
             if force == "rebuild":
                 with sc.lock:
                     sc.cache.clear()
@@ -413,7 +421,8 @@ def body():
         if "market is closed" in str(e):
             show_saved("No session today: showing the last saved one.")
         else:
-            st.error(str(e))
+            st.error(f"No live update: {e} It will try again at the next refresh.")
+            show_saved("Not live. Showing the last saved results below.")
         return
     if res["session"] < now.date():  # a weekday holiday
         show_saved("No session today: showing the last saved one.")
