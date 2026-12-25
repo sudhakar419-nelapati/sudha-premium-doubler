@@ -392,9 +392,9 @@ def saved_signals(path, day, changed):
     return pattern_live.saved(path, day, {k: v for k, v in expiry.items() if isinstance(v, str) and v})
 
 
-SIGNALS = {"symbol": "Stock", "strike": "ATM Strike", "side": "Side", "chart": "Chart", "status": "Status", "signal": "Signal candle",
+SIGNALS = {"symbol": "Stock", "strike": "ATM Strike", "side": "Side", "pnl": "P&L ₹ (1 lot)", "pct": "P&L %", "chart": "Chart", "status": "Status", "signal": "Signal candle",
            "day_high": "Day high", "below": "Below high %", "fall": "Candle fall %", "buy_time": "Buy candle", "buy": "Buy",
-           "sell_time": "Sell candle", "sell": "Sell", "last": "Price now", "pct": "Net %", "pnl": "Net ₹ (1 lot)", "lot": "Lot"}
+           "sell_time": "Sell candle", "sell": "Sell", "last": "Price now", "lot": "Lot"}
 
 
 def signal_view(res):
@@ -435,14 +435,16 @@ def signal_view(res):
         st.markdown(f"**{len(df)} signals** · {int((done.pct > 0).sum())} up, {int((done.pct <= 0).sum())} down · "
                     f"average {done.pct.mean():+.1f}% · ₹{done.pnl.sum():,.0f} with 1 lot each, after 2% cost")
     df = df.reindex(columns=list(SIGNALS)).rename(columns=SIGNALS)
+    if df["Price now"].isna().all():
+        df = df.drop(columns="Price now")  # every trade is finished
     num = st.column_config.NumberColumn
     cfg = {c: num(format="%.2f") for c in ("Day high", "Buy", "Sell", "Price now")}
-    cfg.update({c: num(format="%.1f%%") for c in ("Below high %", "Candle fall %", "Net %")})
-    cfg.update({"ATM Strike": num(format="%g"), "Lot": num(format="%d"), "Net ₹ (1 lot)": num(format="%.0f"),
+    cfg.update({c: num(format="%.1f%%") for c in ("Below high %", "Candle fall %", "P&L %")})
+    cfg.update({"ATM Strike": num(format="%g"), "Lot": num(format="%d"), "P&L ₹ (1 lot)": num(format="%.0f"),
                 "Chart": st.column_config.LinkColumn(display_text="Open")})
     colour = {"BUY NOW": "color: #1a9850; font-weight: bold", "HOLDING": "color: #4a90d9"}
     style = df.style.map(lambda v: colour.get(v, ""), subset=["Status"]).map(
-        lambda v: "" if pd.isna(v) else "color: #1a9850" if v > 0 else "color: #d73027", subset=["Net %", "Net ₹ (1 lot)"])
+        lambda v: "" if pd.isna(v) else "color: #1a9850" if v > 0 else "color: #d73027", subset=["P&L %", "P&L ₹ (1 lot)"])
     st.dataframe(style, column_config=cfg, hide_index=True)
 
 
