@@ -1,11 +1,14 @@
 import hashlib
 import hmac
+import os
 
 import pandas as pd
 import streamlit as st
 
 import daily_log
 import engine as en
+import scorecard
+import screen
 
 st.set_page_config(page_title="Premium Doubler", layout="wide")
 st.title("Premium Doubler")
@@ -110,14 +113,14 @@ st.sidebar.caption("These filters change the display only, never the paper log."
 
 COLS = {"symbol": "Symbol", "option": "ATM option", "cross": "100% candle", "signal": "Signal",
         "buildup": "Build-up", "chart": "Option chart", "premium": "Premium", "gain": "Gain %",
-        "entry": "Entry", "pnl_15m": "15M P&L", "pnl_30m": "30M P&L", "pnl_45m": "45M P&L",
-        "pnl_60m": "1H P&L", "exit": "Exit", "stop": "Stop loss (EMA21)",
+        "entry": "Entry", "pnl_5m": "5M P&L", "pnl_10m": "10M P&L", "pnl_15m": "15M P&L",
+        "pnl_30m": "30M P&L", "pnl_45m": "45M P&L", "exit": "Exit", "stop": "Stop loss (EMA21)",
         "status": "Status", "pnl": "P&L Rs", "checks": "Signal checks",
         "fut_price_chg": "Future %", "fut_oi_chg": "Future OI %", "fut_oi_x": "Future OI Δx",
         "opt_buildup": "Option OI", "opt_oi_chg": "Option OI %", "opt_oi_x": "Option OI Δx",
         "spread": "Spread %", "why_not": "Why not"}
 WORDS = ["option", "cross", "signal", "buildup", "status", "checks", "opt_buildup", "why_not"]
-RUPEES = ["15M P&L", "30M P&L", "45M P&L", "1H P&L", "P&L Rs"]
+RUPEES = ["5M P&L", "10M P&L", "15M P&L", "30M P&L", "45M P&L", "P&L Rs"]
 SIGNALS = ["STRONG BUY", "WATCH", "AVOID", "WAIT", "OTHER"]
 LINK = {"Option chart": st.column_config.LinkColumn(display_text="Open chart")}
 
@@ -128,7 +131,7 @@ def colour(v):
     return {"AVOID": "color: #d73027", "WATCH": "color: #b8860b",
             "Long build-up": "color: #1a9850", "Short covering": "color: #66bd63",
             "Short build-up": "color: #d73027", "Long unwinding": "color: #f46d43",
-            "OPEN": "color: #4a90d9", "STOP": "color: #d73027"}.get(
+            "OPEN": "color: #4a90d9", "STOP": "color: #d73027", "EMA5 EXIT": "color: #f46d43"}.get(
                 str(v).rsplit(" ", 1)[0] if ":" in str(v) else v, "")
 
 
@@ -182,13 +185,35 @@ def side_colour(row):
             for c in row.index]
 
 
+@st.cache_data(max_entries=5, show_spinner=False)
+def saved_screen(path, changed):
+    return screen.load_day(path)
+
+
 def atm_view(rows, at):
-    if not rows:
-        st.info("This screen is live only: it fills from 9:15.")
+    """Live during the session. Afterwards the last session stays, and any saved
+    day can be picked."""
+    choices = {}
+    if rows:
+        choices["Live"] = lambda: pd.DataFrame(rows)
+    kept, days = screen.last(), screen.saved_days()
+    if kept and not rows and kept[0] not in days:
+        choices[f"{kept[0]} (last live screen, {kept[1]})"] = lambda: kept[2]
+    for day, path in days.items():
+        choices[f"{day} close"] = lambda path=path: saved_screen(path, os.path.getmtime(path))
+    if not rows:  # newest session first
+        choices = dict(sorted(choices.items(), reverse=True))
+    if not choices:
+        st.info("Nothing saved yet. It fills from 9:15 and then stays until the next session.")
         return
+    name = st.selectbox("Day", list(choices), key="atm_live" if rows else "atm_saved") if len(choices) > 1 \
+        else list(choices)[0]
+    df = choices[name]()
+    if name == "Live":
+        name = f"{at:%H:%M:%S}"
     st.caption("One row per stock. ATM strike is fixed from the opening price. Tap a column header to "
-               "sort. Max % = highest gain today, so options that doubled and fell back still show.")
-    df = pd.DataFrame(rows).rename(columns={"Stock": f"Stock ({at:%H:%M:%S})"})
+               "sort. Max % = highest gain that day, so options that doubled and fell back still show.")
+    df = df.rename(columns={"Stock": f"Stock ({name})"})
     number = st.column_config.NumberColumn
     config = {c: number(format="%d") if c.endswith(("Volume", "Contracts")) else
               number(format="%.1f%%") if c.endswith("%") else number(format="%g")
@@ -242,7 +267,55 @@ def detail_view():
                  hide_index=True)
 
 
+PULL = {"symbol": "Symbol", "option": "Option", "cross": "100% candle", "touch": "Touched EMA5 at",
+        "pull_status": "Status", "pull_entry": "Entry", "pull_stop": "Stop (candle low)",
+        "pull_exit": "Exit", "pull_pnl": "P&L Rs", "pull_5m": "5M P&L", "pull_10m": "10M P&L",
+        "pull_15m": "15M P&L", "pull_30m": "30M P&L", "pull_45m": "45M P&L", "chart": "Option chart"}
+
+
+def clock(v):
+    return "-" if v is None or pd.isna(v) else v if isinstance(v, str) else f"{v:%H:%M}"
+
+
+def pull_view(rows):
+    st.caption("Side test, paper only. After an option reaches 100%, it is bought the moment the price "
+               "comes back and touches EMA5. Exit when a 5-minute candle closes below EMA5, or when the "
+               "low of the buying candle breaks, else at 3:10. The 5M to 45M figures ignore the exit "
+               "rule. WAITING = EMA5 not touched yet.")
+    rows = [r for r in rows if r["primary"] == "Yes" and r.get("pull_status")
+            and (not tradable_only or r["tradable"] == "Yes")]
+    if not rows:
+        st.info("No stock to follow yet.")
+    else:
+        order = {"OPEN": 0, "WAITING": 1, "STOP": 2, "EMA5 EXIT": 2, "DAY EXIT": 2}
+        rows = sorted(rows, key=lambda r: order.get(r["pull_status"], 3))
+        df = pd.DataFrame([{**r, "option": en.option_name(r), "cross": f"{r['cross_time']:%H:%M}",
+                            "touch": clock(r.get("pull_time"))} for r in rows]).reindex(columns=list(PULL))
+        df = df.rename(columns=PULL)
+        money = ["P&L Rs", "5M P&L", "10M P&L", "15M P&L", "30M P&L", "45M P&L"]
+        price = ["Entry", "Stop (candle low)", "Exit"]
+        df[money + price] = df[money + price].apply(pd.to_numeric, errors="coerce")
+        st.dataframe(df.style.map(colour, subset=["Status"]).map(money_colour, subset=money)
+                     .format(precision=1, na_rep="-", subset=price)
+                     .format("{:,.0f}", na_rep="-", subset=money), hide_index=True, column_config=LINK)
+    t = en.trades(en.read_log())
+    total = en.pull_table(t[t.date.astype(str) >= scorecard.START])
+    if len(total):
+        st.markdown(f"**All days from {scorecard.START}**, same money in every trade, after costs")
+        st.dataframe(total, hide_index=True)
+
+
+def verdict_view():
+    verdict, line, checks = scorecard.score(en.read_log(), scorecard.read_baseline(), en.now_ist())
+    box = {"PASSED": st.success, "FAILED": st.error}.get(verdict, st.warning)
+    box(f"**Rule {scorecard.RULE}: {verdict}.** {line}")
+    st.dataframe(checks, hide_index=True)
+    st.caption(f"Marks fixed on 24 Dec, counted from {scorecard.START}. Same money in every trade, after "
+               "costs. Updated by each evening run. Early results mean little.")
+
+
 def pnl_view(session):
+    verdict_view()
     t = en.trades(en.read_log())
     done = en.totals(t)
     live = t[(t.status == "OPEN") & (t.date == session)]
@@ -253,6 +326,12 @@ def pnl_view(session):
     b.metric("Open P&L now", f"Rs {live.pnl.sum():,.0f}", f"{len(live)} open", delta_color="off")
     st.markdown("**All rules compared**")
     st.dataframe(en.compare(t), hide_index=True)
+    hold = en.hold_table(t)
+    if len(hold):
+        st.markdown("**How long to hold after 100%**")
+        st.caption("Same money in every trade, after costs, no stop. '1 min later' = bought at the next "
+                   "minute's open instead of exactly at 100%. For information; rule v5 is unchanged.")
+        st.dataframe(hold, hide_index=True)
     st.markdown("**Only for comparison: bought after the Signal**")
     strong = en.totals(t[t.verdict == "STRONG BUY"], "sig_pnl")
     st.metric("STRONG BUY only", f"Rs {strong['pnl']:,.0f}",
@@ -297,19 +376,24 @@ def pnl_view(session):
             columns={"exit": "now", "ret": "trade %", "best": "best %", "pnl": "P&L Rs"}), hide_index=True)
 
 
+def show_saved(note):
+    """The last session, kept on screen until the next one opens."""
+    res = en.saved_session()
+    if res is None:
+        st.warning("The market is closed and this app has no saved trades yet. Add paper_trades.csv "
+                   "from your laptop to the GitHub repo to see the last session.")
+        res = dict(session="", rows=[], near=[])
+    else:
+        st.markdown(f"**Saved session:** {res['session']}")
+    st.info(note)
+    show(res)
+
+
 @st.fragment(run_every=f"{int(every)}s" if auto else None)
 def body():
-    if en.market_not_open(en.now_ist()):
-        res = en.saved_session()
-        if res is None:
-            st.warning("The market is closed and this app has no saved trades yet. Add "
-                       "paper_trades.csv from your laptop to the GitHub repo to see the last "
-                       "session. Live scanning starts at 9:15.")
-            return
-        st.markdown(f"**Saved session:** {res['session']}")
-        st.info("Market closed: showing saved results. Live scanning starts at 9:15 on the "
-                "next trading day.")
-        show(res)
+    now = en.now_ist()
+    if en.market_not_open(now):
+        show_saved("Market closed: showing the last saved session until the next one opens at 9:15.")
         return
     try:
         with st.spinner("Scanning options..."):
@@ -323,8 +407,15 @@ def body():
             # two quick presses must not scan twice
             res = sc.scan(max_age=15 if force else max(15, int(every) - 20))
         en.save_log(res["rows"])
+        screen.keep(res.get("atm"), res["session"], res["at"])
     except en.DhanError as e:
-        st.error(str(e))
+        if "market is closed" in str(e):
+            show_saved("No session today: showing the last saved one.")
+        else:
+            st.error(str(e))
+        return
+    if res["session"] < now.date():  # a weekday holiday
+        show_saved("No session today: showing the last saved one.")
         return
     if not auto:
         st.caption("Auto-refresh is off. Use Refresh now in the sidebar.")
@@ -350,14 +441,16 @@ def show(res):
                             placeholder="All stocks that reached 100%",
                             help="Every stock is bought on paper at 100%, whatever its signal. "
                                  "WAIT = 3rd candle not closed yet.")
-    atm, ce, pe, det, pnl_tab, near, log_tab = st.tabs(
-        ["ATM screen", "CE · 100%+", "PE · 100%+", "5-min detail", "P&L", "Approaching", "Paper log"])
+    atm, ce, pe, pull, det, pnl_tab, near, log_tab = st.tabs(
+        ["ATM screen", "CE · 100%+", "PE · 100%+", "EMA5 pullback", "5-min detail", "P&L", "Approaching", "Paper log"])
     with atm:
         atm_view(res.get("atm"), res.get("at"))
     with ce:
         table(res["rows"], "CE", wanted)
     with pe:
         table(res["rows"], "PE", wanted)
+    with pull:
+        pull_view(res["rows"])
     with pnl_tab:
         pnl_view(str(res["session"]))
     with near:

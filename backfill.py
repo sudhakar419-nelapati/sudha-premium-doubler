@@ -58,7 +58,8 @@ def convert(dhan, today, path=None, folder=LOG_DIR):
                 now = f"{r['status']} Rs {r['pnl']:,.0f}" if r["pnl"] is not None else r["status"]
                 print(f"  {day_text} {r['symbol']} {r['side']}: before {was} | now {now}, best +{r['best']}% "
                       f"(risk at entry {r['ema_gap']}%)")
-                for k in ("cross_time", "exit_time", "close_time", "sig_exit_time"):
+                for k in ("cross_time", "exit_time", "close_time", "sig_exit_time",
+                          "pull_time", "pull_exit_time"):
                     r[k] = f"{r[k]:%H:%M}" if r[k] is not None else None
             rows.append(r)
         notes += bad

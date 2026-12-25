@@ -50,7 +50,11 @@ LOG_COLS = ["rule", "date", "symbol", "side", "strike", "expiry", "security_id",
             "verdict", "checks", "after3_entry", "after3_status", "pnl_after3",
             "sig_stop", "sig_status", "sig_exit", "sig_exit_time", "sig_pnl",
             "sig_15m", "sig_30m", "sig_45m", "sig_60m", "fut_at_signal",
-            "pnl_15m", "pnl_30m", "pnl_45m", "pnl_60m"]
+            "pnl_15m", "pnl_30m", "pnl_45m", "pnl_60m", "pct_delayed",
+            "pnl_5m", "pnl_10m", "next_entry", "next_5m", "next_10m",
+            "next_15m", "next_30m", "next_45m",
+            "pull_time", "pull_entry", "pull_stop", "pull_status", "pull_exit",
+            "pull_exit_time", "pull_pnl", "pull_5m", "pull_10m", "pull_15m", "pull_30m", "pull_45m"]
 
 
 def now_ist():
@@ -105,10 +109,14 @@ class Dhan:
         return out
 
     def candles(self, sid, segment, instrument, start, end, interval="5"):
+        # Dhan leaves out the 9:15 candle of the first day asked for. So ask from
+        # the day before and cut back to `start`.
         body = {"securityId": str(sid), "exchangeSegment": segment,
-                "instrument": instrument, "interval": interval, "oi": instrument in ("OPTSTK", "FUTSTK"),
-                "fromDate": f"{start} 09:15:00", "toDate": f"{end} 15:45:00"}
-        return to_frame(self._post("candle", "/charts/intraday", body))
+                "instrument": instrument, "interval": interval,
+                "oi": instrument in ("OPTSTK", "FUTSTK"),
+                "fromDate": f"{start - timedelta(days=1)} 09:15:00", "toDate": f"{end} 15:45:00"}
+        df = to_frame(self._post("candle", "/charts/intraday", body))
+        return df[df.t.dt.date >= start].reset_index(drop=True)
 
 
 def to_frame(d):
@@ -225,7 +233,12 @@ NO_TRADE = dict(entry=None, stop=None, target=None, exit_time=None, exit=None, r
                 verdict=None, checks=None, after3_entry=None, after3_status=None,
                 pnl_after3=None, sig_stop=None, sig_status=None, sig_exit=None,
                 sig_exit_time=None, sig_pnl=None, sig_15m=None, sig_30m=None, sig_45m=None,
-                sig_60m=None, pnl_15m=None, pnl_30m=None, pnl_45m=None, pnl_60m=None)
+                sig_60m=None, pnl_15m=None, pnl_30m=None, pnl_45m=None, pnl_60m=None, pct_delayed=None,
+                pnl_5m=None, pnl_10m=None, next_entry=None, next_5m=None, next_10m=None,
+                next_15m=None, next_30m=None, next_45m=None, pull_time=None,
+                pull_entry=None, pull_stop=None, pull_status=None, pull_exit=None,
+                pull_exit_time=None, pull_pnl=None, pull_5m=None, pull_10m=None,
+                pull_15m=None, pull_30m=None, pull_45m=None)
 
 
 def close_entry_trade(m, five, level, lot, session, now):
@@ -252,14 +265,44 @@ def close_entry_trade(m, five, level, lot, session, now):
     return dict(out, close_status="NO ENTRY" if now >= last else "WAITING")
 
 
-def holding(m, start, entry, lot, session, now, name):
-    """Rupees from simply holding 15, 30, 45 and 60 minutes, stop or no stop."""
+def holding(m, start, entry, lot, session, now, name, times=(15, 30, 45, 60)):
+    """Rupees from simply holding for so many minutes, stop or no stop."""
     out, last = {}, datetime.combine(session, DAY_EXIT) + timedelta(minutes=5)
-    for k in (15, 30, 45, 60):
+    for k in times:
         end = start + timedelta(minutes=k)
         if end <= now and end <= last:
             out[f"{name}_{k}m"] = rupees(m[(m.t >= start) & (m.t < end)].close.iloc[-1], entry, lot)
     return out
+
+
+HOLD = (5, 10, 15, 30, 45)
+
+
+def hold_fields(m, start, entry, lot, session, now):
+    """Holding times for the trade at exactly +100%, and for the same trade
+    bought at the next minute's open, which is nearer to what a person gets."""
+    out = holding(m, start, entry, lot, session, now, "pnl", HOLD + (60,))
+    later = m[m.t > start]
+    if len(later) and later.t.iloc[0] - start <= timedelta(minutes=5):
+        n = later.iloc[0]
+        out["next_entry"] = round(float(n.open), 2)
+        out.update(holding(m, n.t, float(n.open), lot, session, now, "next", HOLD))
+    return out
+
+
+def hold_table(t):
+    """Average result per trade, same money in each, for every holding time."""
+    rows = []
+    for k in HOLD:
+        a = (t[f"pnl_{k}m"] / t.capital * 100).dropna()
+        b = (t[f"next_{k}m"] / (t.next_entry * t.lot) * 100).dropna()
+        if len(a):
+            rows.append({"Hold": f"{k} min", "Trades": len(a), "Win %": round((a > 0).mean() * 100),
+                         "Avg %": round(a.mean(), 1), "Median %": round(a.median(), 1),
+                         "Without best 5 %": round(a.sort_values()[:-5].mean(), 1) if len(a) > 5 else None,
+                         "Win % (1 min later)": round((b > 0).mean() * 100) if len(b) else None,
+                         "Avg % (1 min later)": round(b.mean(), 1) if len(b) else None})
+    return pd.DataFrame(rows)
 
 
 def signal_trade(m, start, entry, stop, lot, session, now):
@@ -312,6 +355,77 @@ def three_candle_verdict(m, five, t, entry, lot, session, now):
     return out
 
 
+PULL_EMA = 5
+
+
+def ema_pullback(m, five, cross, lot, session, now):
+    """Side test: after +100%, buy the moment the price comes back to EMA5.
+    Live, price and EMA5 meet exactly at the last closed candle's EMA5, so that
+    is the buying level and it is known beforehand.
+      Buy:  after the 100% candle closes, and while the last closed candle is at
+            or above EMA5, at that level (or at the open if it opens below it).
+      Exit: at the next minute's open after a 5-minute candle closes below EMA5,
+            the buying candle included. Once the buying candle has closed, a break
+            of its low exits at once. Else the 15:10 close."""
+    step, out = timedelta(minutes=5), {k: None for k in NO_TRADE if k.startswith("pull_")}
+    f = five[five.t + step <= now].sort_values("t").reset_index(drop=True)
+    if (f.t <= cross).sum() < PULL_EMA:
+        return dict(out, pull_status="NO EMA")
+    f["ema"] = f.close.ewm(span=PULL_EMA, adjust=False).mean()
+    end = datetime.combine(session, DAY_EXIT) + step
+    last = datetime.combine(session, LAST_ENTRY) + step
+    day = m[(m.t >= cross + step) & (m.t < end)]
+    start = entry = slot = None
+    for t, g in day[day.t < last].groupby(day.t.dt.floor("5min")):
+        closed = f[f.t + step <= t]
+        if closed.empty or closed.t.iloc[-1] < cross or closed.close.iloc[-1] < closed.ema.iloc[-1]:
+            continue
+        level = float(closed.ema.iloc[-1])
+        hit = g[g.low <= level]
+        if len(hit):
+            start, entry, slot = hit.t.iloc[0], float(min(level, hit.open.iloc[0])), t
+            break
+    if start is None:
+        return dict(out, pull_status="NO TOUCH" if now >= last else "WAITING")
+    out["pull_time"] = start
+    if entry < MIN_ENTRY:
+        return dict(out, pull_status="TOO CHEAP")
+    under = f[(f.t >= slot) & (f.t.dt.date == session) & (f.close < f.ema)]
+    sell = under.t.iloc[0] + step if len(under) else None
+    low = float(day[(day.t >= slot) & (day.t < slot + step)].low.min()) if now >= slot + step else None
+    status = price = when = None
+    for x in day[day.t >= start].itertuples():
+        if sell is not None and x.t >= sell:
+            status, price = "EMA5 EXIT", x.open
+        elif low is not None and x.t >= slot + step and x.low <= low:
+            status, price = "STOP", min(low, x.open)
+        if status:
+            when = x.t
+            break
+    if status is None:
+        price = day.close.iloc[-1]
+        status, when = ("DAY EXIT", day.t.iloc[-1]) if now >= end else ("OPEN", None)
+    out.update(pull_entry=round(entry, 2), pull_status=status, pull_pnl=rupees(price, entry, lot),
+               pull_stop=None if low is None else round(low, 2),
+               pull_exit=None if status == "OPEN" else round(float(price), 2), pull_exit_time=when)
+    out.update(holding(m, start, entry, lot, session, now, "pull", HOLD))
+    return out
+
+
+def pull_table(t):
+    """Result with the stop, and of simply holding, same money in every trade."""
+    done = t[t.pull_status.isin(["STOP", "EMA5 EXIT", "DAY EXIT"])]
+    money, rows = t.pull_entry * t.lot, []
+    cols = [("EMA5 exit rule", "pull_pnl", done)] + [(f"Sell after {k} min", f"pull_{k}m", t) for k in HOLD]
+    for name, col, g in cols:
+        x = (g[col] / money[g.index] * 100).dropna()
+        if len(x):
+            rows.append({"Exit": name, "Trades": len(x), "Win %": round((x > 0).mean() * 100),
+                         "Avg %": round(x.mean(), 1), "Median %": round(x.median(), 1),
+                         "Without best 5 %": round(x.sort_values()[:-5].mean(), 1) if len(x) > 5 else None})
+    return pd.DataFrame(rows)
+
+
 def paper_trade(r, m, five, session, now):
     """Add the paper trade to a signal: 1-minute candles `m` for fills, and
     5-minute candles `five` for EMA21."""
@@ -330,7 +444,8 @@ def paper_trade(r, m, five, session, now):
                  why_not=", ".join(filter(None, [r["why_not"], "too few candles for EMA21"])))
         return
     r.update(main, entry=round(entry, 2))
-    r.update(holding(m, c.t, entry, lot, session, now, "pnl"))
+    r.update(hold_fields(m, c.t, entry, lot, session, now))
+    r.update(ema_pullback(m, five, r["cross_time"], lot, session, now))
     # Comparison: stop at the low of the 5-minute candle that reached +100%,
     # known, and so active, only once that candle closes.
     closes = r["cross_time"] + timedelta(minutes=5)
@@ -345,7 +460,8 @@ def paper_trade(r, m, five, session, now):
     later = m[m.t >= c.t + timedelta(minutes=5)]
     if len(later) and later.t.iloc[0] - c.t <= timedelta(minutes=MAX_FILL_DELAY):
         n = later.iloc[0]
-        r["pnl_delayed"] = ema_trade(m, five, n.t, float(n.open), lot, session, now)["pnl"]
+        v = ema_trade(m, five, n.t, float(n.open), lot, session, now)
+        r["pnl_delayed"], r["pct_delayed"] = v["pnl"], round(v["pnl"] / v["capital"] * 100, 2)
 
 
 def evaluate(df, session, prev_session, lot, now):
@@ -580,8 +696,9 @@ def atm_screen(opts, quotes, stocks, ids, prev_ok):
 
 
 class Scanner:
-    def __init__(self, dhan, master_loader=load_master, clock=now_ist, saved=saved_options):
+    def __init__(self, dhan, master_loader=load_master, clock=now_ist, saved=saved_options, limit=MAX_CANDIDATES):
         self.dhan, self.load, self.clock, self.saved = dhan, master_loader, clock, saved
+        self.limit = limit  # None = check every option, for the evening run
         self.lock = threading.Lock()
         self.master = self.master_day = None
         self.cache, self.result, self.scanned = {}, None, None
@@ -681,8 +798,9 @@ class Scanner:
                                  yclose=pc, premium=ltp, gain=round(g, 1),
                                  lots=round(num(x["volume"]) / o.lot)))
         cands.sort(key=lambda c: -c[0])
-        dropped = max(0, len(cands) - MAX_CANDIDATES)
-        cands = cands[:MAX_CANDIDATES]
+        limit = self.limit or len(cands)
+        dropped = max(0, len(cands) - limit)
+        cands = cands[:limit]
         if saved is not None:  # always recheck what was logged during the day
             have = {str(o.sid) for _, o, _ in cands}
             cands += [(0, o, oq.get(o.sid) or {}) for o in saved.itertuples() if o.sid not in have]
@@ -786,7 +904,8 @@ def save_log(rows, path=LOG_FILE):
         rec = {}
         for c in LOG_COLS:
             v = r.get(c)
-            if c in ("cross_time", "exit_time", "close_time", "sig_exit_time") and v is not None:
+            if c in ("cross_time", "exit_time", "close_time", "sig_exit_time",
+                     "pull_time", "pull_exit_time") and v is not None:
                 v = f"{v:%H:%M}"
             if c == "cross_lots":
                 v = round(v, 1)
@@ -832,7 +951,10 @@ def trades(log):
     """The paper trades that count: one per stock and side per day, tradable."""
     t = log[(log.rule == RULE_VERSION) & (log.primary == "Yes") & (log.tradable == "Yes")].copy()
     for c in ("pnl", "pnl_delayed", "pnl_candle", "pnl_close", "pnl_after3", "sig_pnl",
-              "sig_15m", "sig_30m", "sig_45m", "sig_60m", "capital", "ret"):
+              "sig_15m", "sig_30m", "sig_45m", "sig_60m", "capital", "ret",
+              "lot", "pnl_5m", "pnl_10m", "pnl_15m", "pnl_30m", "pnl_45m", "next_entry", "next_5m",
+              "next_10m", "next_15m", "next_30m", "next_45m", "pull_entry", "pull_pnl",
+              "pull_5m", "pull_10m", "pull_15m", "pull_30m", "pull_45m"):
         t[c] = pd.to_numeric(t[c], errors="coerce")
     return t
 

@@ -2,10 +2,14 @@
 Run any time after 3:45 pm and before the next market open."""
 import daily_log
 import engine as en
+import pattern_test
+import scorecard
 
 if __name__ == "__main__":
     try:
-        sc = en.Scanner(en.Dhan(*en.credentials()))
+        # no 200 limit here: every option that may have doubled is checked
+        sc = en.Scanner(en.Dhan(*en.credentials()), limit=None)
+        print("Checking every option that may have doubled. This can take 10 minutes...")
         res = sc.scan()
     except en.DhanError as e:
         raise SystemExit(f"FAILED, nothing logged: {e}")
@@ -25,8 +29,8 @@ if __name__ == "__main__":
     if len(en.by_verdict(t)):
         print(en.by_verdict(t).to_string(index=False))
     if res["saved_only"]:
-        print("Note: Dhan's previous-close data was gone, so only options already in "
-              "paper_trades.csv were rechecked. Run this between 3:45 pm and midnight.")
+        print("INCOMPLETE: Dhan's previous-close data was gone, so only options already in "
+              f"paper_trades.csv were rechecked. Run: python recover.py {res['session']}")
     if not res["final"]:
         print("Session still open: run again after 3:45 pm for final results and the daily log.")
     else:
@@ -43,5 +47,14 @@ if __name__ == "__main__":
             print(f"Saved {n} instruments in logs/{res['session']}_raw.csv.gz")
             if problems:
                 print(f"  {len(problems)} could not be fetched, for example {problems[0]}")
+            print("Baseline: opening-price ATM options bought at 10:00...")
+            day = res["session"]
+            data = pattern_test.load(lambda: (sc.dhan, sc.master), day)
+            base = pattern_test.run(day, data)["Any ATM at 10:00 (no signal)"]
+            if len(base):
+                scorecard.save_baseline(day, base)
         except en.DhanError as e:
             print(f"  Raw data not saved, run this again: {e}")
+    verdict, line, checks = scorecard.score(en.read_log(), scorecard.read_baseline(), en.now_ist())
+    print(f"\nRule {scorecard.RULE}: {verdict}. {line}")
+    print(checks.to_string(index=False))

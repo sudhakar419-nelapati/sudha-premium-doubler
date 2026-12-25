@@ -30,7 +30,11 @@ TRADE = ["rule", "date", "symbol", "side", "strike", "expiry", "security_id", "t
          "after3_entry", "after3_status", "pnl_after3",
          "sig_stop", "sig_status", "sig_exit", "sig_exit_time", "sig_pnl",
          "sig_15m", "sig_30m", "sig_45m", "sig_60m", "fut_at_signal",
-         "pnl_15m", "pnl_30m", "pnl_45m", "pnl_60m"]
+         "pnl_15m", "pnl_30m", "pnl_45m", "pnl_60m", "pct_delayed",
+         "pnl_5m", "pnl_10m", "next_entry", "next_5m", "next_10m",
+         "next_15m", "next_30m", "next_45m",
+         "pull_time", "pull_entry", "pull_stop", "pull_status", "pull_exit",
+         "pull_exit_time", "pull_pnl", "pull_5m", "pull_10m", "pull_15m", "pull_30m", "pull_45m"]
 BEFORE = ["days_to_expiry", "other_signals", "stock_price", "otm_pct", "option_gap_pct",
           "option_lots", "option_lots_per_candle", "option_vol_vs_yday", "option_turnover_rs",
           "oi", "oi_change_pct", "stock_gap_pct", "stock_move_pct", "stock_vol_ratio",
@@ -252,7 +256,7 @@ def save_day(scanner, res, folder=None):
         if one is None and r["status"] == "NO DATA":
             problems.append(f"{s} {r['side']}: no 1-minute data")
         rec = {k: r.get(k) for k in TRADE}
-        for k in ("cross_time", "exit_time", "close_time", "sig_exit_time"):
+        for k in ("cross_time", "exit_time", "close_time", "sig_exit_time", "pull_time", "pull_exit_time"):
             rec[k] = f"{rec[k]:%H:%M}" if rec[k] is not None else None
         rec.update(features(r, five, one, stocks[s], nifty, res))
         out.append(rec)
