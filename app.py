@@ -8,6 +8,8 @@ import streamlit as st
 
 import daily_log
 import engine as en
+import pattern_live
+import portfolio as pf
 import portfolio_view
 import scorecard
 import screen
@@ -378,6 +380,72 @@ def pnl_view(session):
             columns={"exit": "now", "ret": "trade %", "best": "best %", "pnl": "P&L Rs"}), hide_index=True)
 
 
+@st.cache_resource
+def signal_store():
+    return {}
+
+
+@st.cache_data(max_entries=5, show_spinner=False)
+def saved_signals(path, day, changed):
+    expiry = {**dict(zip(*(pf.read(pf.RESEARCH)[c] for c in ("security_id", "expiry")))),
+              **dict(zip(*(pf.read(pf.LEDGER)[c] for c in ("security_id", "expiry"))))}
+    return pattern_live.saved(path, day, {k: v for k, v in expiry.items() if isinstance(v, str) and v})
+
+
+SIGNALS = {"symbol": "Stock", "strike": "ATM Strike", "side": "Side", "chart": "Chart", "status": "Status", "signal": "Signal candle",
+           "day_high": "Day high", "below": "Below high %", "fall": "Candle fall %", "buy_time": "Buy candle", "buy": "Buy",
+           "sell_time": "Sell candle", "sell": "Sell", "last": "Price now", "pct": "Net %", "pnl": "Net ₹ (1 lot)", "lot": "Lot"}
+
+
+def signal_view(res):
+    """Pattern A as it triggers, and every saved day. Screen only: the official
+    record is made in the evening."""
+    st.caption("Pattern A: before 10:00, an ATM PE is over 30% below its day high and one 5-minute candle falls 10% or more. "
+               "Buy in the next candle, sell 45 minutes later. Paper only and not proven.")
+    days, now = screen.saved_days(), en.now_ist()
+    is_live = bool(res.get("atm")) and res.get("session") == now.date() and now.time() < time(15, 40)
+    choices = (["Live"] if is_live else []) + list(days)
+    if not choices:
+        st.info("Nothing saved yet.")
+        return
+    # live and saved screens keep their own choice, so 9:15 always opens on Live
+    pick = st.selectbox("Day", choices, key="sig_live" if is_live else "sig_saved")
+    try:
+        if pick == "Live":
+            cid, token, _ = login()
+            sc = scanner(cid, token)
+            with st.spinner("Checking Pattern A..."), sc.lock:
+                rows, waiting = pattern_live.live(sc.dhan, sc.market, res["atm"], now, signal_store())
+            if waiting:
+                st.warning(f"{waiting} options not checked yet. They are checked at the next refresh.")
+        else:
+            rows = saved_signals(days[pick], pick, os.path.getmtime(days[pick]))
+    except (en.DhanError, OSError, KeyError, ValueError) as e:
+        st.warning(f"Pattern A could not be checked: {e}")
+        return
+    if not rows:
+        st.info("No Pattern A signal so far." if pick == "Live" else "No Pattern A signal that day.")
+        return
+    df = pd.DataFrame(rows)
+    new = df[df.status == "BUY NOW"]
+    if len(new):
+        st.success("New signal: " + ", ".join(f"{r.symbol} {r.strike:g} PE" for r in new.itertuples()))
+    done = df[df.pct.notna()]
+    if len(done):
+        st.markdown(f"**{len(df)} signals** · {int((done.pct > 0).sum())} up, {int((done.pct <= 0).sum())} down · "
+                    f"average {done.pct.mean():+.1f}% · ₹{done.pnl.sum():,.0f} with 1 lot each, after 2% cost")
+    df = df.reindex(columns=list(SIGNALS)).rename(columns=SIGNALS)
+    num = st.column_config.NumberColumn
+    cfg = {c: num(format="%.2f") for c in ("Day high", "Buy", "Sell", "Price now")}
+    cfg.update({c: num(format="%.1f%%") for c in ("Below high %", "Candle fall %", "Net %")})
+    cfg.update({"ATM Strike": num(format="%g"), "Lot": num(format="%d"), "Net ₹ (1 lot)": num(format="%.0f"),
+                "Chart": st.column_config.LinkColumn(display_text="Open")})
+    colour = {"BUY NOW": "color: #1a9850; font-weight: bold", "HOLDING": "color: #4a90d9"}
+    style = df.style.map(lambda v: colour.get(v, ""), subset=["Status"]).map(
+        lambda v: "" if pd.isna(v) else "color: #1a9850" if v > 0 else "color: #d73027", subset=["Net %", "Net ₹ (1 lot)"])
+    st.dataframe(style, column_config=cfg, hide_index=True)
+
+
 def show_saved(note):
     """The last session, kept on screen until the next one opens."""
     res = en.saved_session()
@@ -451,8 +519,8 @@ def show(res):
                             placeholder="All stocks that reached 100%",
                             help="Every stock is bought on paper at 100%, whatever its signal. "
                                  "WAIT = 3rd candle not closed yet.")
-    atm, ce, pe, pull, det, pnl_tab, port, near, log_tab = st.tabs(
-        ["ATM screen", "CE · 100%+", "PE · 100%+", "EMA5 pullback", "5-min detail", "P&L", "Portfolios", "Approaching", "Paper log"])
+    atm, sig, ce, pe, pull, det, pnl_tab, port, near, log_tab = st.tabs(
+        ["ATM screen", "Pattern A signals", "CE · 100%+", "PE · 100%+", "EMA5 pullback", "5-min detail", "P&L", "Portfolios", "Approaching", "Paper log"])
     with atm:
         atm_view(res.get("atm"), res.get("at"))
     with ce:
@@ -484,6 +552,8 @@ def show(res):
 
     with det:  # last, so a slow or failed fetch cannot hold up the other tabs
         detail_view()
+    with sig:  # also after the main tabs: it may need a few candles from Dhan
+        signal_view(res)
 
 
 body()
