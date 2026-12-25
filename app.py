@@ -7,6 +7,7 @@ import streamlit as st
 
 import daily_log
 import engine as en
+import portfolio_view
 import scorecard
 import screen
 
@@ -441,8 +442,8 @@ def show(res):
                             placeholder="All stocks that reached 100%",
                             help="Every stock is bought on paper at 100%, whatever its signal. "
                                  "WAIT = 3rd candle not closed yet.")
-    atm, ce, pe, pull, det, pnl_tab, near, log_tab = st.tabs(
-        ["ATM screen", "CE · 100%+", "PE · 100%+", "EMA5 pullback", "5-min detail", "P&L", "Approaching", "Paper log"])
+    atm, ce, pe, pull, det, pnl_tab, port, near, log_tab = st.tabs(
+        ["ATM screen", "CE · 100%+", "PE · 100%+", "EMA5 pullback", "5-min detail", "P&L", "Portfolios", "Approaching", "Paper log"])
     with atm:
         atm_view(res.get("atm"), res.get("at"))
     with ce:
@@ -453,6 +454,8 @@ def show(res):
         pull_view(res["rows"])
     with pnl_tab:
         pnl_view(str(res["session"]))
+    with port:
+        portfolio_view.view()
     with near:
         st.caption("Up 50-99% right now on Dhan's previous close. Watch only, not logged.")
         if res["near"]:

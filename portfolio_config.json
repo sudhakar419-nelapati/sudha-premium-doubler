@@ -1,0 +1,21 @@
+{
+  "start_date": "2026-12-28",
+  "sessions": 40,
+  "allocation": "equal_reserve",
+  "total_virtual_capital": 3750000,
+  "reserve_pct": 20,
+  "allocation_weights": {
+    "equal": {"P1": 1, "P2": 1, "P3": 1, "P4": 1},
+    "profit": {"P1": 0, "P2": 99567, "P3": 52653, "P4": 69236},
+    "risk": {"P1": 0.02106, "P2": 0.08918, "P3": 0.08435, "P4": 0.07217},
+    "equal_reserve": {"P1": 1, "P2": 1, "P3": 1, "P4": 1}
+  },
+  "cost_pct": 2.0,
+  "official_sizing": {"method": "one_lot", "max_exposure_pct": 100, "max_open": 0},
+  "portfolios": {
+    "P1": {"name": "Premium Doubler", "short": "Doubler", "note": "Your original rule, unchanged. Its 40-session count started on 24 December."},
+    "P2": {"name": "Pattern A: Deep Morning PE Dip", "short": "Pattern A", "note": "Audit verdict: promising but unproven."},
+    "P3": {"name": "Pattern B: Morning Fade PE", "short": "Pattern B", "note": "Audit verdict: reject. Recorded only for comparison."},
+    "P4": {"name": "Pattern C: Late Morning CE Pause", "short": "Pattern C", "note": "Audit verdict: needs more data."}
+  }
+}

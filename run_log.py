@@ -3,6 +3,7 @@ Run any time after 3:45 pm and before the next market open."""
 import daily_log
 import engine as en
 import pattern_test
+import portfolio_update
 import scorecard
 
 if __name__ == "__main__":
@@ -55,6 +56,11 @@ if __name__ == "__main__":
                 scorecard.save_baseline(day, base)
         except en.DhanError as e:
             print(f"  Raw data not saved, run this again: {e}")
+        else:
+            try:  # kept apart: a problem here cannot touch the main rule's record
+                print(portfolio_update.update(day, expiry_of=portfolio_update.expiries(sc.master)))
+            except Exception as e:
+                print(f"  Portfolios A, B and C not updated: {e}\n  Run: python portfolio_update.py {day}")
     verdict, line, checks = scorecard.score(en.read_log(), scorecard.read_baseline(), en.now_ist())
     print(f"\nRule {scorecard.RULE}: {verdict}. {line}")
     print(checks.to_string(index=False))

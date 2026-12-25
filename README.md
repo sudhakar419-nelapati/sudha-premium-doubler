@@ -69,6 +69,25 @@ Volume and OI for every 5-minute candle from the 100% candle onwards. Saved each
 `logs/<date>_profile.csv`, so any past day can be opened. If a day is not saved, the app
 asks Dhan for it, which works only until that option expires.
 
+## Has the rule passed?
+`scorecard.py` holds the pass marks agreed on 24 Dec 2026: 40 sessions and 200 trades; profit
+after costs; profit when bought 5 minutes later; profit without the best 5 trades; both halves
+profitable; better than buying any ATM option at 10:00. It stops early after 20 sessions if the
+three profit checks are all negative. Do not change them during the test.
+
+## How long to hold?
+`python hold_test.py` fills the 5 to 45 minute results for saved days and prints them. It uses
+only files in `logs/`, so it can be run at any time, also in market hours.
+
+## EMA5 pullback (side test, does not affect rule v5)
+After +100%: bought the moment the price touches EMA5 (the last closed candle's value, which is
+where price and live EMA5 meet). Sold when a 5-minute candle closes below EMA5, or when the low
+of the buying candle breaks; else the 15:10 close. `python pullback_test.py` fills older days.
+
+## Missed an evening?
+`python recover.py` rebuilds the last trading day from Dhan's candles (or give a date). It
+takes 40-60 minutes and works only until that day's options expire.
+
 ## Limits
 - Run `run_log.py` the same evening. Overnight, Dhan can drop the previous close, and only
   options already in `paper_trades.csv` can then be rechecked.
@@ -76,3 +95,10 @@ asks Dhan for it, which works only until that option expires.
 - On corporate-action days (split, bonus) strikes are adjusted, so gains can be false.
 - Dhan allows one quote request per second per account. Running this beside another
   Dhan app can slow both.
+
+## Virtual portfolios (paper only)
+Portfolios tab: Premium Doubler, Patterns A, B and C, and a consolidated view.
+- `portfolio_config.json` sets the start date, capital, split and position size.
+- `patterns.py` holds the frozen A, B and C rules. `run_log.py` adds their trades each evening.
+- `portfolio_trades.csv` and `portfolio_sessions.csv` are the saved record. Upload both with `logs`.
+- If that step fails: `python portfolio_update.py 2026-12-28`
