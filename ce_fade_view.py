@@ -1,8 +1,11 @@
 """Dashboard tab "CE SPIKE FADES - BUY PE". Reads the strategy's own files only."""
+from datetime import date
+
 import pandas as pd
 import streamlit as st
 
 import ce_fade as cf
+import engine as en
 
 TITLE = "CE SPIKE FADES - BUY PE"
 rs = lambda v: "-" if v is None or pd.isna(v) else f"{'-' if v < -.5 else ''}₹{abs(v):,.0f}"
@@ -19,11 +22,12 @@ def cards(items, per_row=4):
 def show(d):
     num = st.column_config.NumberColumn
     cfg = {c: num(format="%.1f%%" if "%" in c else "%.0f" if "(1 lot)" in c else "%.2f") for c in d.columns if pd.api.types.is_float_dtype(d[c])}
+    cfg.update({c: st.column_config.LinkColumn(display_text="Open") for c in ("PE chart", "CE chart") if c in d.columns})
     money = [c for c in d.columns if c in ("Net P&L ₹ (1 lot)", "Net ₹ (1 lot)", "Net %") and pd.api.types.is_float_dtype(d[c])]
     st.dataframe(d.style.map(lambda v: "" if pd.isna(v) or v == 0 else GREEN if v > 0 else RED, subset=money) if money else d, hide_index=True, column_config=cfg)
 
 
-HISTORY = {"date": "Date", "symbol": "Stock", "option": "Option", "net_pnl": "Net P&L ₹ (1 lot)", "net_pct": "Net %", "signal_time": "Signal candle", "entry_time": "Buy candle",
+HISTORY = {"date": "Date", "symbol": "Stock", "option": "Option", "pe_chart": "PE chart", "ce_chart": "CE chart", "net_pnl": "Net P&L ₹ (1 lot)", "net_pct": "Net %", "signal_time": "Signal candle", "entry_time": "Buy candle",
            "entry": "Buy ₹", "exit_time": "Sell candle", "exit": "Sell ₹", "gross_pnl": "Gross P&L ₹ (1 lot)", "costs": "Costs ₹ (1 lot)", "view": "View", "state": "Status",
            "rise_base": "CE rise measured from", "ce_rise_pct": "CE rise %", "ce_fall_pct": "CE fall %", "iv_dev_pct": "PE IV vs first 15 min %", "mfe_pct": "Best move %",
            "mae_pct": "Worst move %", "pattern_b_overlap": "Pattern B overlap", "lot": "Lot", "signal_id": "Signal ID"}
@@ -33,6 +37,8 @@ def history(t, view, short):
     """Every signal of one view with what happened to it."""
     d = t.copy()
     d["view"], d["option"] = "View A" if view == "standalone" else "View B", [f"{s:g} PE" for s in d.strike]
+    for side in ("PE", "CE"):
+        d[f"{side.lower()}_chart"] = [en.tv_link(r.symbol, date.fromisoformat(str(r.expiry)), side, r.strike) for r in d.itertuples()]
     d["state"] = ["REJECTED: not enough cash" if r.signal_id in short else "CLOSED" if r[view] == "TRADED" else f"SKIPPED: {str(r.skip_reason).replace('view B only: ', '')}" for _, r in d.iterrows()]
     out = d.state != "CLOSED"
     d.loc[out, ["entry_time", "exit_time"]] = None
