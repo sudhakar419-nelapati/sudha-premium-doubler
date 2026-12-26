@@ -1,0 +1,18 @@
+{
+  "name": "CE_SPIKE_FADES_BUY_PE",
+  "enabled": true,
+  "start_date": "2026-12-28",
+  "sessions": 40,
+  "rule_id": "a577ee88b630",
+  "virtual_capital": {
+    "standalone": 750000,
+    "managed": 750000
+  },
+  "sizing": "one lot",
+  "research": {
+    "standalone": 3.5,
+    "managed": 7.8,
+    "standalone_trades": 73,
+    "managed_trades": 43
+  }
+}

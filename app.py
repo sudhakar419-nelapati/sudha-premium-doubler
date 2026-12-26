@@ -6,6 +6,7 @@ from datetime import time
 import pandas as pd
 import streamlit as st
 
+import ce_fade_view
 import daily_log
 import engine as en
 import pattern_live
@@ -112,8 +113,8 @@ except en.DhanError as problem:
         status.warning("Token expired" if "expired" in str(problem) else "No token yet")
 st.sidebar.divider()
 tradable_only = st.sidebar.checkbox("Tradable only", False)
-all_strikes = st.sidebar.checkbox("Show every strike", False)
-st.sidebar.caption("These filters change the display only, never the paper log.")
+all_strikes = False  # used by table(), whose CE and PE 100%+ tabs are no longer shown
+st.sidebar.caption("This filter changes the display only, never the paper log.")
 
 COLS = {"symbol": "Symbol", "option": "ATM option", "cross": "100% candle", "signal": "Signal",
         "buildup": "Build-up", "chart": "Option chart", "premium": "Premium", "gain": "Gain %",
@@ -517,18 +518,12 @@ def show(res):
     if latest:
         st.success("Latest to reach 100%: " + ", ".join(
             f"{r['symbol']} {r['strike']:g} {r['side']} ({r['cross_time']:%H:%M} candle)" for r in latest))
-    wanted = st.multiselect("Signal", SIGNALS, default=[], key="signal_filter",
-                            placeholder="All stocks that reached 100%",
-                            help="Every stock is bought on paper at 100%, whatever its signal. "
-                                 "WAIT = 3rd candle not closed yet.")
-    atm, sig, ce, pe, pull, det, pnl_tab, port, near, log_tab = st.tabs(
-        ["ATM screen", "Pattern A signals", "CE · 100%+", "PE · 100%+", "EMA5 pullback", "5-min detail", "P&L", "Portfolios", "Approaching", "Paper log"])
+    atm, sig, fade, pull, det, pnl_tab, port, near, log_tab = st.tabs(
+        ["ATM screen", "Pattern A signals", ce_fade_view.TITLE, "EMA5 pullback", "5-min detail", "P&L", "Portfolios", "Approaching", "Paper log"])
     with atm:
         atm_view(res.get("atm"), res.get("at"))
-    with ce:
-        table(res["rows"], "CE", wanted)
-    with pe:
-        table(res["rows"], "PE", wanted)
+    with fade:
+        ce_fade_view.view()
     with pull:
         pull_view(res["rows"])
     with pnl_tab:
