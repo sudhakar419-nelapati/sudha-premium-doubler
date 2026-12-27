@@ -28,19 +28,32 @@ Ideas only. Nothing here is active, and nothing here changes any strategy, recor
 4. Before step 2 happens, a close below EMA5 does nothing.
 5. If the exit never comes, sell at the close of the 15:10 candle. There is no 45-minute limit.
 
-## To report for each candidate, next to the 45-minute exit
-- Net P&L after cost, win rate, profit factor, drawdown.
-- Results by date and by stock.
-- Result without the few largest winners.
+## Acceptance criteria (approved 27 December 2026, before the test starts)
+A candidate can qualify as **potentially better** only if all four are true against the 45-minute exit:
+1. Higher total net P&L.
+2. Higher profit factor.
+3. Higher total net P&L after removing the five best trades.
+4. Higher profit factor after removing the five best trades.
+
+How 3 and 4 are worked out: the candidate loses its own five best trades and the 45-minute exit loses its own five best trades, ranked by net P&L in rupees for 1 lot. Then the two are compared. P&L and profit factor use rupees for 1 lot, after cost.
+
+## Also report, next to the 45-minute exit
+- Win rate and maximum drawdown.
+- Daily performance.
+- Performance by stock.
+- Trade counts and missing data.
+- Whether the profit depends heavily on a few stocks or days.
+
+## Passing does not change Pattern A
+Passing these criteria does not authorise any change. The results are reported first, for Sudhakar's review and approval.
 
 ## Why they are here (past data, not proof)
-| Exit | Trades | Average net | Win rate | Total, 1 lot | Profit factor | Average without the 5 best trades |
+Rupees for 1 lot, after cost, 227 trades each. PF = profit factor.
+
+| Exit | Win rate | Average net | Total net P&L | PF | Total without 5 best | PF without 5 best |
 |---|---|---|---|---|---|---|
-| 45 minutes (official) | 227 | +7.40% | 60.4% | Rs 99,567 | 2.16 | +5.16% |
-| 120 minutes | 227 | +9.65% | 56.4% | Rs 1,14,440 | 2.03 | +6.51% |
-| EMA5 after first close above | 227 | +7.36% | 59.9% | Rs 1,10,396 | 2.43 | +5.09% |
+| 45 minutes (official) | 60.4% | +7.40% | Rs 99,567 | 1.67 | Rs 62,340 | 1.42 |
+| 120 minutes | 56.4% | +9.65% | Rs 1,14,440 | 1.51 | Rs 68,115 | 1.30 |
+| EMA5 after first close above | 59.9% | +7.36% | Rs 1,10,396 | 1.94 | Rs 69,006 | 1.59 |
 
 These two were picked from 18 exits compared on the same days, so part of their result can be luck.
-
-## Still open
-- What counts as "better" is not decided. Set it before looking at any new result.
