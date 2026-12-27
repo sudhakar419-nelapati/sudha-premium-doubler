@@ -1,19 +1,19 @@
 import hashlib
 import hmac
 import os
-from datetime import time
+from datetime import time, timedelta
 
 import pandas as pd
 import streamlit as st
 
 import ce_fade_view
-import daily_log
 import engine as en
 import pattern_live
 import portfolio as pf
 import portfolio_view
 import scorecard
 import screen
+import trade_review
 
 st.set_page_config(page_title="Premium Doubler", layout="wide")
 st.title("Premium Doubler")
@@ -227,49 +227,22 @@ def atm_view(rows, at):
                  height=(len(df) + 1) * 35 + 3)
 
 
-DETAIL = {"time": "Candle", "price": "Premium", "price_chg": "Chg %", "volume": "Volume lots",
-          "volume_x": "Vol x", "oi": "OI lots", "oi_chg": "OI change", "oi_x": "OI Δx",
-          "label": "Option", "fut_price": "Future", "fut_chg": "Future %",
-          "fut_oi_chg": "Fut OI change", "fut_oi_x": "Fut OI Δx", "fut_label": "Future build-up"}
+@st.cache_resource
+def today_candles():
+    return {}
 
 
-def detail_view():
-    log = en.read_log()
-    log = log[(log.rule == en.RULE_VERSION) & (log.primary == "Yes")]
-    if log.empty:
-        st.info("No signals saved yet.")
-        return
-    day = st.selectbox("Day", sorted(log.date.astype(str).unique(), reverse=True))
-    today = log[log.date.astype(str) == day].sort_values("cross_time", ascending=False)
-    names = {f"{r.symbol} {r.strike:g} {r.side} ({r.cross_time})": r for r in today.itertuples()}
-    r = names[st.selectbox("Stock", list(names), key=f"stock_{day}")]
-    p = daily_log.read_profile(day, r.security_id)
-    if p is None:
-        try:
-            with st.spinner("Loading candles from Dhan..."):
-                cid, token, _ = login()
-                p = scanner(cid, token).detail(dict(
-                    symbol=r.symbol, security_id=str(r.security_id), lot=r.lot,
-                    date=day, cross_time=r.cross_time))
-        except en.DhanError as e:
-            st.warning(f"This day is not saved in the app, so it must come from Dhan. {e}")
-            return
-    if p.empty:
-        st.info("The 100% candle has not closed yet.")
-        return
-    st.caption(f"Entry {r.entry} · {r.status} · exit {r.exit} at {r.exit_time}. Vol x and OI Δx = "
-               "times the average of the 20 candles before. Labels compare with the previous candle.")
-    view = p.rename(columns=DETAIL)
-    st.markdown("**Volume (lots)**")
-    st.bar_chart(view, x="Candle", y="Volume lots", height=200)
-    st.markdown("**Option OI change (lots)**: above zero = added, below = closed")
-    st.bar_chart(view, x="Candle", y="OI change", height=200)
-    labels = ["Option", "Future build-up"]
-    nums = [c for c in view.columns if c not in labels + ["Candle"]]
-    view[nums] = view[nums].apply(pd.to_numeric, errors="coerce")
-    view[labels] = view[labels].astype(object).where(view[labels].notna(), "-")
-    st.dataframe(view.style.map(colour, subset=labels).format(precision=1, na_rep="-", subset=nums),
-                 hide_index=True)
+def live_candles(sid):
+    """Today's candles of one option, for Trade Review before the evening run.
+    Asked at most once per 5-minute candle. Past days never come here."""
+    now, kept = en.now_ist(), today_candles()
+    bucket = (now.date(), now.hour, now.minute // 5)
+    if kept.get(sid, (None,))[0] != bucket:
+        cid, token, _ = login()
+        sc = scanner(cid, token)
+        with sc.lock:
+            kept[sid] = (bucket, sc.dhan.candles(sid, "NSE_FNO", "OPTSTK", now.date() - timedelta(days=8), now.date()))
+    return kept[sid][1]
 
 
 PULL = {"symbol": "Symbol", "option": "Option", "cross": "100% candle", "touch": "Touched EMA5 at",
@@ -519,7 +492,7 @@ def show(res):
         st.success("Latest to reach 100%: " + ", ".join(
             f"{r['symbol']} {r['strike']:g} {r['side']} ({r['cross_time']:%H:%M} candle)" for r in latest))
     atm, sig, fade, det, pnl_tab, port, near, log_tab = st.tabs(
-        ["ATM screen", "Pattern A signals", ce_fade_view.TITLE, "5-min detail", "P&L", "Portfolios", "Approaching", "Paper log"])
+        ["ATM screen", "Pattern A signals", ce_fade_view.TITLE, "Trade Review", "P&L", "Portfolios", "Approaching", "Paper log"])
     with atm:
         atm_view(res.get("atm"), res.get("at"))
     with fade:
@@ -546,7 +519,7 @@ def show(res):
         st.download_button("Download paper_trades.csv", log.to_csv(index=False), "paper_trades.csv")
 
     with det:  # last, so a slow or failed fetch cannot hold up the other tabs
-        detail_view()
+        trade_review.view(live_candles)
     with sig:  # also after the main tabs: it may need a few candles from Dhan
         signal_view(res)
 
