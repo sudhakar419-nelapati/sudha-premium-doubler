@@ -172,7 +172,10 @@ def indicators(now, before, lot, yesterday=None):
     d["oi_change"] = oi.diff() / lot
     if len(d) and len(last):
         d.loc[0, "oi_change"] = (oi.iloc[0] - last.iloc[-1]) / lot
-    d["time"] = d.t.dt.strftime("%H:%M")
+    # Dhan stamps the day's first candle with the minute of the first trade: 09:16 is still the 9:15 candle.
+    own, five = d.t.dt.strftime("%H:%M"), d.t.dt.floor("5min").dt.strftime("%H:%M")
+    d["time"] = five.where((five == own) | ~five.duplicated(keep=False), own)
+    d["stamp"] = own
     return d
 
 
@@ -354,8 +357,12 @@ def gap_note(d, before, r, name):
     if r.date == str(en.now_ist().date()):
         end = f"{en.now_ist() - timedelta(minutes=5):%H:%M}"
     gone = missing(d, end)
+    early = [t for t in gone if t < d.time.iloc[0]]
+    gone = gone[len(early):]
+    if early:
+        st.caption(f"{name}: Dhan's candles for {r.date} start at {d.stamp.iloc[0]}, the first trade of the day. Nothing before that is missing.")
     if gone:
-        st.warning(f"{name}, {r.date}: {len(gone)} of {len(SLOTS)} candles were not saved: {', '.join(gone[:12])}{' ...' if len(gone) > 12 else ''}. They are left empty, not guessed.")
+        st.warning(f"{name}, {r.date}: {len(gone)} of {len(SLOTS)} candles not saved: {', '.join(gone[:12])}{' ...' if len(gone) > 12 else ''}. Left empty, not guessed.")
     if len(before) < WARM:
         start = "yesterday's last close" if not len(before) and pd.notna(r.record.get("base")) else f"{len(before)} earlier candles"
         st.caption(f"{name}: the days before are not fully saved. EMA21 starts from {start}, so it is approximate early in the day."
