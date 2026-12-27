@@ -35,7 +35,7 @@ class Fake(types.ModuleType):
         return [self.box(n) for n in names]
 
     def columns(self, n):
-        return [self for _ in range(n)]
+        return [self for _ in range(n if isinstance(n, int) else len(n))]
 
     def __getattr__(self, k):
         if k.startswith("__"):
@@ -72,14 +72,14 @@ def app(monkeypatch, picks=None):
     import engine as en
     st = Fake(picks)
     monkeypatch.setitem(sys.modules, "streamlit", st)
-    for m in ("ce_fade_view", "portfolio_view"):
+    for m in ("ce_fade_view", "portfolio_view", "trade_review"):
         sys.modules.pop(m, None)
     monkeypatch.setattr(en, "market_not_open", lambda now: True)
     try:
         runpy.run_path(os.path.join(HERE, "app.py"))
     except Stop:
         pass
-    for m in ("ce_fade_view", "portfolio_view"):
+    for m in ("ce_fade_view", "portfolio_view", "trade_review"):
         sys.modules.pop(m, None)
     return st
 
@@ -90,7 +90,7 @@ TAB = "CE SPIKE FADES - BUY PE"
 def test_tabs(monkeypatch):
     st = app(monkeypatch)
     names = st.tab_sets[0][1]
-    assert names == ["ATM screen", "Pattern A signals", TAB, "5-min detail", "P&L", "Portfolios", "Approaching", "Paper log"]
+    assert names == ["ATM screen", "Pattern A signals", TAB, "Trade Review", "P&L", "Portfolios", "Approaching", "Paper log"]
     assert not any("100%+" in n or "pullback" in n.lower() for _, x in st.tab_sets for n in x)
     for n in names:                                    # every tab still draws something
         assert any(n in w for w, *_ in st.drawn), n
