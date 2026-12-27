@@ -518,14 +518,12 @@ def show(res):
     if latest:
         st.success("Latest to reach 100%: " + ", ".join(
             f"{r['symbol']} {r['strike']:g} {r['side']} ({r['cross_time']:%H:%M} candle)" for r in latest))
-    atm, sig, fade, pull, det, pnl_tab, port, near, log_tab = st.tabs(
-        ["ATM screen", "Pattern A signals", ce_fade_view.TITLE, "EMA5 pullback", "5-min detail", "P&L", "Portfolios", "Approaching", "Paper log"])
+    atm, sig, fade, det, pnl_tab, port, near, log_tab = st.tabs(
+        ["ATM screen", "Pattern A signals", ce_fade_view.TITLE, "5-min detail", "P&L", "Portfolios", "Approaching", "Paper log"])
     with atm:
         atm_view(res.get("atm"), res.get("at"))
     with fade:
         ce_fade_view.view()
-    with pull:
-        pull_view(res["rows"])
     with pnl_tab:
         pnl_view(str(res["session"]))
     with port:

@@ -90,8 +90,8 @@ TAB = "CE SPIKE FADES - BUY PE"
 def test_tabs(monkeypatch):
     st = app(monkeypatch)
     names = st.tab_sets[0][1]
-    assert names == ["ATM screen", "Pattern A signals", TAB, "EMA5 pullback", "5-min detail", "P&L", "Portfolios", "Approaching", "Paper log"]
-    assert not any("100%+" in n for _, x in st.tab_sets for n in x)
+    assert names == ["ATM screen", "Pattern A signals", TAB, "5-min detail", "P&L", "Portfolios", "Approaching", "Paper log"]
+    assert not any("100%+" in n or "pullback" in n.lower() for _, x in st.tab_sets for n in x)
     for n in names:                                    # every tab still draws something
         assert any(n in w for w, *_ in st.drawn), n
 
@@ -101,6 +101,16 @@ def test_old_data_still_there(monkeypatch):
     log = pd.read_csv(os.path.join(HERE, "paper_trades.csv"))
     assert {"CE", "PE"} <= set(log.side) and len(app(monkeypatch).of("Paper log", "dataframe")[0][0]) > 100
     assert "def table(rows, side, wanted)" in open(os.path.join(HERE, "app.py"), encoding="utf-8").read()
+
+
+def test_pullback_is_only_hidden():
+    import engine as en
+    src = open(os.path.join(HERE, "app.py"), encoding="utf-8").read()
+    assert "def pull_view(rows)" in src and callable(en.ema_pullback) and os.path.exists(os.path.join(HERE, "pullback_test.py"))
+    t = en.trades(en.read_log())
+    t = t[t.date.astype(str) <= "2026-12-24"]
+    done = t[t.pull_status.isin(["STOP", "EMA5 EXIT", "DAY EXIT"])]
+    assert len(done) == 195 and round(done.pull_pnl.sum()) == -69607
 
 
 def test_before_the_first_session(monkeypatch, tmp_path):
@@ -124,6 +134,10 @@ def test_views_are_kept_apart(monkeypatch, paper):
         tables = [getattr(a[0], "data", a[0]) for a in st.of(tab, "dataframe")]
         h = next(d for d in tables if "Status" in d)
         assert set(h.View) == {letter} and (h.Status == "CLOSED").sum() == n and len(h) == len(t) and set(h["Signal ID"]) == set(t.signal_id)
+        r = t[t.signal_id == h.iloc[0]["Signal ID"]].iloc[0]
+        import engine as en
+        assert h.iloc[0]["PE chart"] == en.tv_link(r.symbol, pd.Timestamp(r.expiry).date(), "PE", r.strike) and h.iloc[0]["CE chart"] != h.iloc[0]["PE chart"]
+        assert h["PE chart"].str.startswith("https://").all()
         assert h[h.Status != "CLOSED"]["Net P&L ₹ (1 lot)"].isna().all()
         assert abs(h["Net P&L ₹ (1 lot)"].sum() - x.net_pnl.sum()) < .01
         groups = [g for d in tables if "Group" in d for g in d.Group]
