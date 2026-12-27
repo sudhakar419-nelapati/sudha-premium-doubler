@@ -221,6 +221,27 @@ def test_gaps_are_named_and_not_filled(tr, monkeypatch):
     assert not {"11:00", "11:05"} & {x["time"] for x in spec["data"]["values"]}
 
 
+def test_first_candle_stamped_late_is_not_called_missing(tr, monkeypatch):
+    """SYRMA 1700 PE of 24 Dec: its 9:15 candle is stamped 09:16, the minute of the first trade."""
+    t = tr.trades(tr.PA)
+    r = t[(t.symbol == "SYRMA") & (t.date == "2026-12-24")].iloc[0]
+    now, before, _ = tr.load(r.sid, r.date)
+    d = tr.indicators(now, before, r.lot)
+    assert (d.stamp.iloc[0], d.time.iloc[0]) == ("09:16", "09:15") and not tr.missing(d)
+    assert list(d.close) == list(now.close)                    # only the label changes
+    for name in tr.STRATEGIES:                                 # the same for every finished trade: no candle inside the day is missing
+        x = old(tr.trades(name))
+        for r in x[x.traded].itertuples():
+            now, before, _ = tr.load(r.sid, r.date)
+            d = tr.indicators(now, before, r.lot)
+            assert not d.time.duplicated().any() and all(m < d.time.iloc[0] for m in tr.missing(d))
+    late = d.iloc[4:].reset_index(drop=True)
+    st = Fake()
+    monkeypatch.setattr(tr, "st", st)
+    tr.gap_note(late, before, r, "ABC")
+    assert not [1 for _, k, _ in st.drawn if k == "warning"] and any("the first trade of the day" in a[0] for _, k, a in st.drawn if k == "caption")
+
+
 def test_only_today_may_use_dhan(tr, monkeypatch):
     r = tr.trades(tr.V5)[tr.trades(tr.V5).traded].iloc[0].copy()
     today, asked = str(en.now_ist().date()), []
