@@ -60,6 +60,18 @@ def test_every_stock_of_the_last_day_can_be_drawn(ac):
     assert not [a for _, k, a in ac.fake.drawn if k == "error"]
 
 
+def test_both_sides_and_earlier_days_are_found_on_every_recent_day(ac):
+    """TVSMOTOR 4250 PE of 29 Dec was saved, but the online app said it was missing."""
+    for day in [d for d in screen.saved_days() if d >= DAY]:
+        path = screen.saved_days()[day]
+        c = ac.saved(day, path)
+        for side in ("CE", "PE"):
+            o = c[(c.symbol == "TVSMOTOR") & (c.side == side)].iloc[0]
+            now, before, _ = ac.tr.load(o.sid, day)
+            assert len(now) >= 75 and len(before) >= 40
+    assert str(ac.tr.read_atm(path).sid.dtype) == "int64"
+
+
 def test_nothing_is_loaded_until_a_stock_is_picked(ac, monkeypatch):
     path, df = day_table()
     ac.fake.picks.clear()
