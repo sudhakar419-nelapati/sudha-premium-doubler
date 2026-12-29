@@ -6,6 +6,7 @@ from datetime import time, timedelta
 import pandas as pd
 import streamlit as st
 
+import atm_charts
 import ce_fade_view
 import engine as en
 import pattern_live
@@ -195,6 +196,15 @@ def saved_screen(path, changed):
     return screen.load_day(path)
 
 
+def live_contracts():
+    """The options of the running scan, for the charts on the ATM screen."""
+    try:
+        market = scanner(*login()[:2]).market
+    except en.DhanError:
+        return None
+    return atm_charts.live(market[0]) if market else None
+
+
 def atm_view(rows, at):
     """Live during the session. Afterwards the last session stays, and any saved
     day can be picked."""
@@ -214,13 +224,19 @@ def atm_view(rows, at):
     name = st.selectbox("Day", list(choices), key="atm_live" if rows else "atm_saved") if len(choices) > 1 \
         else list(choices)[0]
     df = choices[name]()
+    day, ask, contracts = name[:10], None, None
     if name == "Live":
-        name = f"{at:%H:%M:%S}"
+        name, day, ask, contracts = f"{at:%H:%M:%S}", str(at.date()), live_candles, live_contracts()
+    elif day in days:
+        contracts = atm_charts.saved(day, days[day])
+    if contracts is not None:
+        atm_charts.view(df, contracts, day, ask)
+        df = atm_charts.add_links(df, contracts, en.now_ist().date())
     st.caption("One row per stock. ATM strike is fixed from the opening price. Tap a column header to "
                "sort. Max % = highest gain that day, so options that doubled and fell back still show.")
     df = df.rename(columns={"Stock": f"Stock ({name})"})
     number = st.column_config.NumberColumn
-    config = {c: number(format="%d") if c.endswith(("Volume", "Contracts")) else
+    config = {c: st.column_config.LinkColumn(display_text="Open") if c.endswith("Chart") else number(format="%d") if c.endswith(("Volume", "Contracts")) else
               number(format="%.1f%%") if c.endswith("%") else number(format="%g")
               for c in df.columns[1:]}
     st.dataframe(df.style.apply(side_colour, axis=1), column_config=config, hide_index=True,
