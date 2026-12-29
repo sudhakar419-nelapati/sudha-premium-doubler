@@ -27,6 +27,12 @@ class Fake(types.ModuleType):
         yield self
         self.where.pop()
 
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
     def put(self, kind, *a):
         self.drawn.append((tuple(self.where), kind, a))
 
@@ -72,14 +78,14 @@ def app(monkeypatch, picks=None):
     import engine as en
     st = Fake(picks)
     monkeypatch.setitem(sys.modules, "streamlit", st)
-    for m in ("ce_fade_view", "portfolio_view", "trade_review"):
+    for m in ("ce_fade_view", "portfolio_view", "trade_review", "atm_charts"):
         sys.modules.pop(m, None)
     monkeypatch.setattr(en, "market_not_open", lambda now: True)
     try:
         runpy.run_path(os.path.join(HERE, "app.py"))
     except Stop:
         pass
-    for m in ("ce_fade_view", "portfolio_view", "trade_review"):
+    for m in ("ce_fade_view", "portfolio_view", "trade_review", "atm_charts"):
         sys.modules.pop(m, None)
     return st
 
