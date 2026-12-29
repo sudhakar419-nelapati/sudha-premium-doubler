@@ -97,14 +97,19 @@ def newest_first(t):
 KEEP = ["sid", "t", "open", "high", "low", "close", "volume", "oi"]
 
 
+def number(c):
+    """Security IDs as plain numbers. Text or category IDs can be read differently on another computer."""
+    return c.assign(sid=pd.to_numeric(c.sid, errors="coerce").fillna(-1).astype("int64"))
+
+
 def read_atm(path):
-    return pd.read_csv(path, usecols=KEEP, dtype={"sid": "category"})[KEEP]
+    return number(pd.read_csv(path, usecols=KEEP)[KEEP])
 
 
 def read_raw(path, day):
     r = pd.read_csv(path, dtype={"security_id": str}, low_memory=False)
     r = r[r.kind == "option"]
-    return pd.DataFrame(dict(sid=r.security_id.astype("category"), t=day + " " + r.time.str[:5] + ":00", **{c: r[c] for c in KEEP[2:]}))
+    return number(pd.DataFrame(dict(sid=r.security_id, t=day + " " + r.time.str[:5] + ":00", **{c: r[c] for c in KEEP[2:]})))
 
 
 @st.cache_data(max_entries=16, show_spinner=False)
@@ -134,7 +139,7 @@ def load(sid, day):
     for d in near:
         for p in days[d]:
             x = _raw(p, d, os.path.getmtime(p)) if p.endswith("_raw.csv.gz") else _atm(p, os.path.getmtime(p))
-            parts.append(x[x.sid == sid])
+            parts.append(x[x.sid == int(sid)])
     c = pd.concat([p.astype({"sid": str}) for p in parts]) if parts else pd.DataFrame(columns=KEEP)
     return (*split(c, day, near), day in days)
 
