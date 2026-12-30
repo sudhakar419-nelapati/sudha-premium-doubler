@@ -1,0 +1,52 @@
+{
+  "title": "Pattern A paper validation: frozen pass marks",
+  "frozen_at": "2026-12-30T01:20:12+05:30",
+  "code_commit": "e691577d0a2b0e1f74762133dddc8384e96d06e1",
+  "note": "Do not change during the test. The freeze takes effect with the Git commit that adds this file. A file cannot hold its own commit hash, so the final report gives it.",
+  "marks": {
+    "first_session": "2026-12-30",
+    "sessions": 40,
+    "half": 20,
+    "min_trades": 200,
+    "average_above_pct": 0,
+    "profit_factor_above": 1.3,
+    "best_removed": 5,
+    "cost_pct": 2,
+    "high_cost_pct": 4
+  },
+  "conditions": [
+    "1. 40 completed official market sessions and at least 200 completed trades. Fewer trades: NOT ENOUGH DATA.",
+    "2. Average return per trade above 0%. Return = (exit / entry - 1) x 100 - 2, every trade equal.",
+    "3. Profit factor above 1.30, from net rupees of 1 lot: (exit - entry x 1.02) x lot. No losses and some profit: passed, shown as NO LOSSES.",
+    "4. Average return above 0% after removing exactly the 5 trades with the highest net rupees. Ties: trade ID order.",
+    "5. Average return above 0% in sessions 1-20 and also in sessions 21-40.",
+    "6. Total of (exit - entry x 1.04) x lot above Rs 0."
+  ],
+  "decision": "PASS only if all six pass. FAIL if there are 200 or more trades and any condition fails. A value exactly at a limit does not pass.",
+  "meaning": "PASS is a paper result only. It does not authorise live trading or any change to Pattern A.",
+  "preliminary_observation": {
+    "dates": [
+      "2026-12-28",
+      "2026-12-29"
+    ],
+    "trades": 93,
+    "net_rupees": -25006.32,
+    "note": "Known before the marks were frozen. Never counted, and not pre-registered."
+  },
+  "must_not_change": {
+    "patterns.py": "e2075e4dbb5f581c1a3ac959fdff299e6e47d6e097db47e7d6c99d6f5e31d712",
+    "portfolio.py": "fe4c6575f2edff91ccde927d40c7f9d493609b3cabcf19c7b1c2b95bf4e98304",
+    "portfolio_update.py": "bfa60c1acb7daf63f370d249bb11cf0b9b2105f7e75bc02f78f302022c79f1dc",
+    "portfolio_config.json": "f8ec82f5a130fe7e61eded5471b4d5ae58dc984881fcc46f5540c7b0bc3b8036",
+    "pattern_test.py": "bd1df5c96d1adb4d455e1faa0378cb43dd9364d74da76511c1a6439c613c2d14"
+  },
+  "recording_files": {
+    "run_log.py": "1a8d69d8f23f1adac679d7c868fbb2396f7652766a7e6e85ab5b4e6f6bad07cd",
+    "daily_log.py": "3f494180261876e4f7c343a0b8b258c83873faa7c4408954e635e36aecdbe26b",
+    "engine.py": "13cff0383fd00c210959e9fc24b0a51ecfec2a185fac143dbbcd8e3f6ae5408e"
+  },
+  "evaluation_method": {
+    "pattern_a_validation.py": "8285055ec0492205f267ea0d44394e77874b20599e0abfd2349927380dbbf7cc"
+  },
+  "hashes": "SHA-256 of each file with Unix line endings"
+}
